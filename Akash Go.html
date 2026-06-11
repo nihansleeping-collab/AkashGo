@@ -1,0 +1,2914 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Akash Go — Live TV</title>
+<meta name="theme-color" content="#0EA5E9">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;500;600;700&family=Tiro+Bangla:ital@0;1&family=Bebas+Neue&display=swap" rel="stylesheet">
+<!-- Firebase SDK (compat version - works in normal script, no module needed) -->
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-database-compat.js"></script>
+<script>
+// Firebase globals
+window._fbApp = null;
+window._fbDB = null;
+window._fbReady = false;
+window._fbListener = null;
+
+window.initFirebase = function(config) {
+  try {
+    // Delete existing app if any
+    if(window._fbApp) {
+      try { window._fbApp.delete(); } catch(e) {}
+    }
+    window._fbApp = firebase.initializeApp(config, "akashgo_app_" + Date.now());
+    window._fbDB = window._fbApp.database();
+    window._fbReady = true;
+    console.log("Firebase connected!");
+    window.syncFromFirebase();
+  } catch(e) {
+    console.error("Firebase init error:", e);
+    window._fbReady = false;
+  }
+};
+
+window.syncFromFirebase = function() {
+  if(!window._fbDB) return;
+  // Remove old listener
+  if(window._fbListener) {
+    try { window._fbDB.ref("akashgo").off("value", window._fbListener); } catch(e) {}
+  }
+  window._fbListener = window._fbDB.ref("akashgo").on("value", function(snapshot) {
+    const data = snapshot.val();
+    if(!data) return;
+    // Apply folders config
+    if(data.folders) {
+      try {
+        window._fbFolders = data.folders;
+        window.applyFirebaseFolders(data.folders);
+      } catch(e) {}
+    }
+    // Apply folder meta
+    if(data.folderMeta) {
+      try {
+        Object.keys(data.folderMeta).forEach(function(fid) {
+          const f = FOLDERS.find(function(fl){ return fl.id === fid; });
+          if(f) {
+            if(data.folderMeta[fid].name) f.name = data.folderMeta[fid].name;
+            if(data.folderMeta[fid].icon) f.icon = data.folderMeta[fid].icon;
+            if(data.folderMeta[fid].desc) f.desc = data.folderMeta[fid].desc;
+          }
+        });
+      } catch(e) {}
+    }
+    // Apply cat meta
+    if(data.catMeta) {
+      try {
+        Object.keys(data.catMeta).forEach(function(cid) {
+          const c = CATS.find(function(ct){ return ct.id === cid; });
+          if(c) {
+            if(data.catMeta[cid].ico) c.ico = data.catMeta[cid].ico;
+            if(data.catMeta[cid].lbl) c.lbl = data.catMeta[cid].lbl;
+          }
+        });
+      } catch(e) {}
+    }
+    // Sync admin password
+    if(data.config && data.config.adminPass) {
+      localStorage.setItem("ag_admin_pass", data.config.adminPass);
+    }
+    // Sync deleted channels
+    if(data.deleted) {
+      try {
+        const fbDels = Object.values(data.deleted);
+        const localDels = JSON.parse(localStorage.getItem("ag_dels") || "[]");
+        fbDels.forEach(function(d) {
+          if(!localDels.some(function(ld){ return ld.n === d.n && ld.folder === d.folder; })) {
+            localDels.push({n: d.n, folder: d.folder});
+          }
+        });
+        localStorage.setItem("ag_dels", JSON.stringify(localDels));
+      } catch(e) {}
+    }
+    // Sync extra user channels
+    if(data.extraChannels) {
+      try {
+        const fbChs = Object.values(data.extraChannels);
+        fbChs.forEach(function(ch) {
+          if(!userChs.some(function(u){ return u.n === ch.n && u.folder === ch.folder; })) {
+            userChs.push(ch);
+          }
+        });
+        localStorage.setItem("ag_uc", JSON.stringify(userChs));
+      } catch(e) {}
+    }
+    // Rebuild UI
+    try { updateGlobalCount(); } catch(e) {}
+    try { buildSidebar(); } catch(e) {}
+    try { buildQuickStrip(); } catch(e) {}
+    try { renderChs(); } catch(e) {}
+  });
+};
+
+window.applyFirebaseFolders = function(fbFolders) {
+  Object.keys(fbFolders).forEach(function(folderId) {
+    const folder = FOLDERS.find(function(f){ return f.id === folderId; });
+    if(folder && fbFolders[folderId].channels) {
+      const channels = Object.values(fbFolders[folderId].channels || {});
+      if(channels.length) {
+        folder.sections[0].channels = channels;
+      }
+    }
+    if(folder && fbFolders[folderId].name) folder.name = fbFolders[folderId].name;
+    if(folder && fbFolders[folderId].desc) folder.desc = fbFolders[folderId].desc;
+  });
+};
+
+window.pushToFirebase = async function(path, data) {
+  if(!window._fbDB) return false;
+  try {
+    await window._fbDB.ref(path).set(data);
+    return true;
+  } catch(e) {
+    console.error("Firebase push error:", e);
+    return false;
+  }
+};
+
+window.updateFirebase = async function(path, data) {
+  if(!window._fbDB) return false;
+  try {
+    await window._fbDB.ref(path).update(data);
+    return true;
+  } catch(e) {
+    console.error("Firebase update error:", e);
+    return false;
+  }
+};
+
+window.removeFromFirebase = async function(path) {
+  if(!window._fbDB) return false;
+  try {
+    await window._fbDB.ref(path).remove();
+    return true;
+  } catch(e) {
+    console.error("Firebase remove error:", e);
+    return false;
+  }
+};
+
+// Auto-init if config stored (after page loads so FOLDERS/CATS/userChs are ready)
+window.addEventListener("load", function() {
+  const savedConfig = localStorage.getItem("ag_fb_config");
+  if(savedConfig) {
+    try { window.initFirebase(JSON.parse(savedConfig)); } catch(e) {}
+  }
+});
+</script>
+<style>
+:root{
+  /* Sky blue + white theme */
+  --sky:#0EA5E9;--sky2:#0284C7;--sky3:#38BDF8;--sky4:#BAE6FD;
+  --white:#FFFFFF;--off-white:#F0F9FF;--light:#E0F2FE;
+  --gold:#F59E0B;--gold2:#D97706;
+  --red:#EF4444;
+  --bg:#F0F9FF;--bg2:#E0F2FE;--bg3:#FFFFFF;--bg4:#BAE6FD;
+  --sur:#FFFFFF;--sur2:#F0F9FF;--sur3:#E0F2FE;
+  --txt:#0C1A2E;--txt2:#1E3A5F;--txt3:#4A7FA5;--txt4:rgba(14,165,233,.25);
+  --brd:rgba(14,165,233,.25);--brd2:rgba(14,165,233,.12);
+  --rad:14px;--rads:8px;--radl:22px;
+  --hdr:60px;
+  --shadow:0 2px 12px rgba(14,165,233,.15);
+  --shadow-card:0 2px 8px rgba(14,165,233,.1);
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+html,body{width:100%;height:100%;overflow:hidden;background:var(--bg);color:var(--txt);font-family:'Rajdhani','Tiro Bangla',sans-serif;font-size:14px}
+::-webkit-scrollbar{width:3px}
+::-webkit-scrollbar-track{background:var(--bg2)}
+::-webkit-scrollbar-thumb{background:var(--sky3);border-radius:4px}
+a{text-decoration:none;color:inherit}
+
+/* ── GLOBAL WEB ZOOM CONTAINER ── */
+body {
+  transform-origin: top left;
+  transition: transform 0.1s ease;
+}
+
+/* ── HEADER ── */
+#hdr{
+  height:var(--hdr);flex-shrink:0;
+  background:linear-gradient(135deg,#0284C7 0%,#0EA5E9 50%,#38BDF8 100%);
+  padding:0 14px;
+  display:flex;align-items:center;gap:10px;
+  position:relative;z-index:50;
+  box-shadow:0 3px 16px rgba(2,132,199,.35);
+}
+#hdr::after{
+  content:'';position:absolute;bottom:0;left:0;right:0;height:1px;
+  background:rgba(255,255,255,.25);
+}
+
+/* LOGO */
+.logo-wrap{display:flex;align-items:center;gap:9px;flex-shrink:0}
+.logo-emblem{
+  width:40px;height:40px;border-radius:10px;
+  background:rgba(255,255,255,.25);
+  border:1.5px solid rgba(255,255,255,.5);
+  display:flex;align-items:center;justify-content:center;
+  position:relative;overflow:hidden;flex-shrink:0;
+  box-shadow:0 0 14px rgba(255,255,255,.2);
+}
+.logo-emblem::before{
+  content:'';position:absolute;inset:0;
+  background:linear-gradient(135deg,rgba(255,255,255,.3),transparent 60%);
+}
+.logo-emblem-txt{
+  font-family:'Bebas Neue',sans-serif;
+  font-size:14px;font-weight:400;color:#fff;letter-spacing:1px;z-index:1;line-height:1;text-align:center;
+}
+.logo-main{
+  font-family:'Bebas Neue',sans-serif;
+  font-size:22px;letter-spacing:3px;line-height:1;
+  color:#fff;
+  text-shadow:0 1px 4px rgba(0,0,0,.15);
+}
+.logo-sub{
+  font-family:'Rajdhani',sans-serif;
+  font-size:9px;font-weight:600;letter-spacing:3px;
+  color:rgba(255,255,255,.85);text-transform:uppercase;margin-top:1px;
+  display:flex;align-items:center;gap:5px;
+}
+.live-dot-hdr{
+  width:5px;height:5px;border-radius:50%;
+  background:#FCD34D;
+  box-shadow:0 0 6px #FCD34D;
+  animation:pulse 1.4s infinite;
+  flex-shrink:0;
+}
+@keyframes pulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.6);opacity:.5}}
+@keyframes blk{0%,100%{opacity:1}50%{opacity:.4}}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* SEARCH */
+.srch-wrap{flex:1;position:relative;margin:0 8px}
+#srch{
+  width:100%;height:36px;
+  background:rgba(255,255,255,.25);
+  border:1.5px solid rgba(255,255,255,.4);
+  color:#fff;border-radius:20px;
+  padding:0 14px 0 36px;
+  font-size:12px;font-family:'Rajdhani',sans-serif;font-weight:500;
+  outline:none;transition:border-color .2s,background .2s;
+}
+#srch:focus{border-color:rgba(255,255,255,.7);background:rgba(255,255,255,.3)}
+#srch::placeholder{color:rgba(255,255,255,.65)}
+.srch-ico{position:absolute;left:12px;top:50%;transform:translateY(-50%);font-size:13px;color:rgba(255,255,255,.7);pointer-events:none}
+
+/* HEADER BTNS */
+.hbtns{display:flex;gap:6px;flex-shrink:0}
+.hbtn{
+  background:rgba(255,255,255,.2);
+  border:1.5px solid rgba(255,255,255,.4);
+  color:#fff;border-radius:var(--rads);
+  padding:0 10px;height:34px;
+  font-size:11px;font-weight:700;cursor:pointer;
+  font-family:'Rajdhani',sans-serif;letter-spacing:1px;
+  display:flex;align-items:center;gap:4px;white-space:nowrap;
+  transition:all .15s;
+}
+.hbtn:active{opacity:.6;transform:scale(.94)}
+.hbtn:hover{background:rgba(255,255,255,.3)}
+.hbtn.gold{background:rgba(245,158,11,.25);border-color:rgba(252,211,77,.5);color:#FCD34D}
+
+/* ── APP ── */
+#app{display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden;position:relative;z-index:1}
+
+/* ── CONTENT ── */
+#content{flex:1;display:flex;overflow:hidden}
+
+/* ── SIDEBAR ── */
+#sidebar{
+  width:62px;flex-shrink:0;
+  background:var(--white);
+  border-right:1px solid var(--brd2);
+  overflow-y:auto;padding:6px 0 80px;
+  box-shadow:2px 0 8px rgba(14,165,233,.06);
+}
+.cat{
+  display:flex;flex-direction:column;align-items:center;
+  padding:10px 4px;cursor:pointer;
+  border-left:3px solid transparent;
+  transition:all .15s;
+  gap:4px;min-height:56px;justify-content:center;
+  position:relative;
+}
+.cat.on{border-left-color:var(--sky);background:rgba(14,165,233,.08)}
+.cat:active{opacity:.5}
+.cat-ico{font-size:20px;line-height:1;transition:transform .15s}
+.cat.on .cat-ico{transform:scale(1.12)}
+.cat-lbl{font-size:8px;color:var(--txt3);font-weight:600;letter-spacing:.3px;text-align:center;line-height:1.2;text-transform:uppercase;font-family:'Rajdhani',sans-serif}
+.cat.on .cat-lbl{color:var(--sky2)}
+.cat.on::after{content:'';position:absolute;left:0;top:0;bottom:0;width:3px;background:linear-gradient(180deg,var(--sky2),var(--sky3));box-shadow:0 0 8px var(--sky)}
+
+/* ── MAIN ── */
+#main{flex:1;overflow-y:auto;overflow-x:hidden;background:var(--bg);padding-bottom:60px}
+
+/* ── HERO BANNER ── */
+#hero{padding:14px 14px 0;display:none;}
+#hero.on{display:block}
+.hero-inner{
+  background:linear-gradient(135deg,var(--sky2) 0%,var(--sky) 60%,var(--sky3) 100%);
+  border-radius:var(--rad);
+  padding:16px 14px;
+  position:relative;overflow:hidden;
+  box-shadow:0 6px 20px rgba(2,132,199,.3);
+}
+.hero-inner::before{
+  content:'AKASH GO';
+  position:absolute;right:-8px;top:50%;transform:translateY(-50%);
+  font-family:'Bebas Neue',sans-serif;font-size:52px;
+  color:rgba(255,255,255,.1);letter-spacing:4px;white-space:nowrap;
+  pointer-events:none;
+}
+.hero-row{display:flex;align-items:center;gap:12px}
+.hero-icon{
+  width:50px;height:50px;border-radius:12px;
+  background:rgba(255,255,255,.25);
+  border:1.5px solid rgba(255,255,255,.4);
+  display:flex;align-items:center;justify-content:center;
+  font-size:26px;flex-shrink:0;
+  box-shadow:0 4px 14px rgba(0,0,0,.15);
+}
+.hero-title{font-family:'Bebas Neue',sans-serif;font-size:20px;letter-spacing:2px;line-height:1;color:#fff}
+.hero-sub{font-size:11px;color:rgba(255,255,255,.82);margin-top:3px;font-weight:500;letter-spacing:.3px}
+.hero-tags{display:flex;gap:5px;margin-top:8px;flex-wrap:wrap}
+.hero-tag{font-size:9px;font-weight:700;letter-spacing:.8px;padding:3px 8px;border-radius:20px;font-family:'Rajdhani',sans-serif;}
+.hero-tag.live{background:rgba(239,68,68,.2);color:#FCA5A5;border:1px solid rgba(239,68,68,.4)}
+.hero-tag.hd{background:rgba(255,255,255,.2);color:#fff;border:1px solid rgba(255,255,255,.35)}
+.hero-tag.cnt{background:rgba(245,158,11,.2);color:#FCD34D;border:1px solid rgba(245,158,11,.35)}
+
+/* ── SECTION HEADER ── */
+.sec-hd{
+  font-family:'Bebas Neue',sans-serif;
+  font-size:16px;letter-spacing:2.5px;color:var(--sky2);
+  padding:14px 14px 8px;
+  display:flex;align-items:center;gap:10px;
+}
+.sec-hd::after{content:'';flex:1;height:1px;background:linear-gradient(90deg,rgba(14,165,233,.35),transparent)}
+.sec-count{
+  font-family:'Rajdhani',sans-serif;
+  font-size:10px;font-weight:700;color:var(--txt3);
+  background:var(--light);border:1px solid var(--brd2);
+  border-radius:20px;padding:2px 8px;letter-spacing:.5px;
+}
+
+/* ── FOLDER SECTION ── */
+.folder-section{
+  margin:0 12px 8px;
+  background:var(--sur);
+  border:1px solid var(--brd2);
+  border-radius:var(--rad);
+  overflow:hidden;
+  box-shadow:var(--shadow-card);
+}
+.folder-header{
+  display:flex;align-items:center;gap:10px;
+  padding:12px 14px;
+  background:linear-gradient(135deg,rgba(14,165,233,.06),transparent);
+  border-bottom:1px solid var(--brd2);
+  cursor:pointer;
+  transition:background .15s;
+  user-select:none;
+}
+.folder-header:active{background:rgba(14,165,233,.1)}
+.folder-header:hover{background:rgba(14,165,233,.04)}
+.folder-icon{
+  width:36px;height:36px;border-radius:9px;
+  display:flex;align-items:center;justify-content:center;
+  font-size:18px;flex-shrink:0;
+}
+.folder-icon.blue{background:linear-gradient(135deg,rgba(2,132,199,.2),rgba(56,189,248,.1));border:1px solid rgba(14,165,233,.3)}
+.folder-icon.gold{background:linear-gradient(135deg,rgba(217,119,6,.2),rgba(245,158,11,.1));border:1px solid rgba(245,158,11,.25)}
+.folder-icon.red{background:linear-gradient(135deg,rgba(220,38,38,.2),rgba(239,68,68,.1));border:1px solid rgba(239,68,68,.25)}
+.folder-icon.green{background:linear-gradient(135deg,rgba(5,150,105,.2),rgba(16,185,129,.1));border:1px solid rgba(16,185,129,.25)}
+.folder-title{font-family:'Bebas Neue',sans-serif;font-size:15px;letter-spacing:1.5px;color:var(--txt);flex:1}
+.folder-meta{display:flex;align-items:center;gap:6px}
+.folder-badge{font-size:9px;font-weight:700;font-family:'Rajdhani',sans-serif;letter-spacing:.8px;padding:2px 7px;border-radius:10px;}
+.folder-badge.live{background:rgba(239,68,68,.1);color:var(--red);border:1px solid rgba(239,68,68,.25)}
+.folder-badge.cnt{background:rgba(14,165,233,.1);color:var(--sky2);border:1px solid rgba(14,165,233,.2)}
+.folder-chevron{font-size:12px;color:var(--txt3);transition:transform .25s;flex-shrink:0}
+.folder-chevron.open{transform:rotate(90deg)}
+.folder-body{display:none;padding:6px 8px 10px}
+.folder-body.open{display:block}
+
+/* ── FOLDER SUB SECTION (sports pinned) ── */
+.sub-sec-hd{
+  font-size:9px;font-weight:700;color:var(--sky2);letter-spacing:1.2px;
+  text-transform:uppercase;padding:8px 8px 4px;
+  font-family:'Rajdhani',sans-serif;
+  display:flex;align-items:center;gap:8px;
+}
+.sub-sec-hd::after{content:'';flex:1;height:1px;background:linear-gradient(90deg,var(--brd),transparent)}
+
+/* ── CHANNEL CARD ── */
+.ch{
+  display:flex;align-items:center;gap:10px;
+  padding:10px 8px;
+  border-radius:var(--rads);
+  cursor:pointer;
+  transition:background .12s;
+  position:relative;
+  margin-bottom:2px;
+  border:1px solid transparent;
+}
+.ch:active,.ch:hover{background:rgba(14,165,233,.07)}
+.ch.playing{background:rgba(14,165,233,.1);border:1px solid rgba(14,165,233,.25)}
+.ch-num{
+  font-family:'Bebas Neue',sans-serif;
+  font-size:13px;color:var(--txt4);
+  width:18px;text-align:right;flex-shrink:0;
+}
+.ch.playing .ch-num{color:var(--sky)}
+.ch-logo{
+  width:44px;height:44px;border-radius:var(--rads);
+  background:var(--bg2);
+  display:flex;align-items:center;justify-content:center;
+  overflow:hidden;flex-shrink:0;
+  border:1px solid var(--brd2);
+  position:relative;
+}
+.ch.playing .ch-logo::after{
+  content:'▶';
+  position:absolute;inset:0;
+  background:rgba(2,132,199,.85);
+  display:flex;align-items:center;justify-content:center;
+  font-size:14px;color:#fff;
+}
+.ch-logo img{width:100%;height:100%;object-fit:contain;padding:4px;border-radius:calc(var(--rads) - 1px)}
+.ch-logo-fb{font-size:20px;line-height:1}
+.ch-info{flex:1;min-width:0}
+.ch-nm{font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:.2px;font-family:'Rajdhani',sans-serif;color:var(--txt)}
+.ch.playing .ch-nm{color:var(--sky2)}
+.ch-sub{font-size:9px;color:var(--txt3);margin-top:2px;display:flex;align-items:center;gap:5px}
+.ch-live-dot{width:5px;height:5px;border-radius:50%;background:var(--red);box-shadow:0 0 5px rgba(239,68,68,.5);animation:pulse 1.4s infinite;flex-shrink:0}
+.ch-tag{font-size:7.5px;font-weight:700;letter-spacing:.4px;background:var(--light);color:var(--sky2);border-radius:3px;padding:1.5px 5px;font-family:'Rajdhani',sans-serif;border:1px solid var(--brd2)}
+.ch-srv-badge{font-size:8px;font-weight:700;letter-spacing:.5px;background:rgba(14,165,233,.1);color:var(--sky2);border:1px solid rgba(14,165,233,.2);border-radius:4px;padding:2px 6px;flex-shrink:0;font-family:'Rajdhani',sans-serif;}
+.ch-fav{font-size:14px;padding:5px;cursor:pointer;color:rgba(14,165,233,.25);flex-shrink:0;transition:color .15s;line-height:1}
+.ch-fav.on{color:var(--gold);text-shadow:0 0 8px rgba(245,158,11,.4)}
+.ch-del{font-size:14px;padding:5px;cursor:pointer;color:rgba(239,68,68,0.4);flex-shrink:0;transition:color .15s;line-height:1;margin-left:auto;}
+.ch-del:hover{color:var(--red)}
+
+/* ── QUICK SPORTS STRIP ── */
+#sports-quick{padding:0;display:none}
+#sports-quick.on{display:block}
+.sports-strip{display:flex;gap:8px;overflow-x:auto;padding:0 14px 12px}
+.spc{
+  flex-shrink:0;width:76px;
+  background:var(--white);
+  border:1px solid var(--brd2);
+  border-radius:12px;padding:10px 6px 8px;
+  display:flex;flex-direction:column;align-items:center;gap:6px;
+  cursor:pointer;transition:all .15s;
+  position:relative;overflow:hidden;
+  box-shadow:var(--shadow-card);
+}
+.spc::after{content:'';position:absolute;bottom:0;left:0;right:0;height:2px;background:linear-gradient(90deg,var(--sky2),var(--sky3));opacity:0;transition:opacity .15s}
+.spc:active{transform:scale(.92);border-color:var(--sky);background:var(--off-white)}
+.spc:active::after{opacity:1}
+.spc-logo{width:38px;height:38px;border-radius:8px;background:var(--bg2);display:flex;align-items:center;justify-content:center;overflow:hidden;border:1px solid var(--brd2);}
+.spc-logo img{width:100%;height:100%;object-fit:contain;padding:3px}
+.spc-logo-fb{font-size:20px}
+.spc-nm{font-size:8px;font-weight:700;color:var(--txt2);text-align:center;line-height:1.2;font-family:'Rajdhani',sans-serif;letter-spacing:.3px}
+.spc-live{font-size:7px;font-weight:700;color:var(--red);letter-spacing:.5px;display:flex;align-items:center;gap:3px}
+
+/* ── WC FIXTURE STRIP ── */
+#wc-strip-sec{display:none}
+#wc-strip-sec.on{display:block}
+.wc-strip{display:flex;gap:9px;overflow-x:auto;padding:0 14px 12px}
+.wc-card{
+  flex-shrink:0;width:162px;
+  background:var(--white);border:1px solid var(--brd2);
+  border-radius:12px;padding:11px 10px 9px;
+  cursor:pointer;position:relative;overflow:hidden;
+  transition:border-color .15s;
+  box-shadow:var(--shadow-card);
+}
+.wc-card:active{border-color:var(--sky);transform:scale(.96)}
+.wc-card-top{font-size:8px;font-weight:700;color:var(--gold);letter-spacing:.6px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;font-family:'Rajdhani',sans-serif;}
+.wc-today-tag{background:rgba(239,68,68,.1);color:var(--red);border:1px solid rgba(239,68,68,.25);border-radius:3px;padding:1px 5px;font-size:7px}
+.wc-teams{display:flex;align-items:center;gap:6px}
+.wc-team{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px}
+.wc-flag{font-size:22px;line-height:1}
+.wc-tnm{font-size:9px;font-weight:700;color:var(--txt);text-align:center;line-height:1.2;font-family:'Rajdhani',sans-serif;}
+.wc-vs{font-size:12px;font-weight:700;color:var(--txt3);width:22px;text-align:center;font-family:'Bebas Neue',sans-serif;}
+.wc-footer{font-size:8px;color:var(--sky2);font-weight:600;margin-top:8px;padding-top:7px;border-top:1px solid var(--brd2);font-family:'Rajdhani',sans-serif;}
+
+/* ══════════════════════════════════════════════
+   FIFA+ STYLE IPTV PLAYER — FULL REDESIGN
+   ══════════════════════════════════════════════ */
+#pw{
+  position:fixed;inset:0;z-index:100;
+  background:#000;
+  display:none;flex-direction:column;
+}
+#pw.on{display:flex}
+
+/* VIDEO CONTAINER */
+#vc{
+  position:relative;width:100%;background:#000;flex-shrink:0;
+  aspect-ratio:16/9;max-height:55vh;
+  overflow:hidden;
+}
+#pw.fs #vc{max-height:100vh;aspect-ratio:unset;flex:1}
+#vid{width:100%;height:100%;object-fit:contain;background:#000;display:block;transition:transform 0.1s ease;}
+
+/* TOP GRADIENT OVERLAY (always visible on video) */
+#vc-top-grad{
+  position:absolute;top:0;left:0;right:0;height:72px;
+  background:linear-gradient(180deg,rgba(0,0,0,.72) 0%,transparent 100%);
+  z-index:5;pointer-events:none;
+}
+#vc-bot-grad{
+  position:absolute;bottom:0;left:0;right:0;height:90px;
+  background:linear-gradient(0deg,rgba(0,0,0,.88) 0%,transparent 100%);
+  z-index:5;pointer-events:none;
+}
+
+/* LOADING OVERLAY */
+#ld-ov{
+  position:absolute;inset:0;z-index:10;
+  background:rgba(0,0,0,.82);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:10px;
+}
+.spin{width:40px;height:40px;border:3px solid rgba(255,255,255,.12);border-top-color:#fff;border-radius:50%;animation:spin .8s linear infinite}
+.ld-nm{font-size:13px;font-weight:700;color:#fff;letter-spacing:.5px;font-family:'Rajdhani',sans-serif;text-align:center;padding:0 20px;opacity:.9}
+.ld-lbl{font-size:8px;color:rgba(255,255,255,.4);letter-spacing:3px;text-transform:uppercase;font-family:'Rajdhani',sans-serif;font-weight:700}
+#buf-wr{width:72%;height:2px;background:rgba(255,255,255,.1);border-radius:2px;overflow:hidden;margin-top:6px}
+#buf-bar{height:100%;width:0;background:#fff;transition:width .2s}
+
+#err-ov{
+  position:absolute;inset:0;z-index:10;
+  background:rgba(0,0,0,.9);
+  display:none;flex-direction:column;align-items:center;justify-content:center;
+  gap:14px;color:#fff;text-align:center;padding:24px;
+}
+#err-ov p{font-size:13px;line-height:1.9;color:rgba(255,255,255,.65);font-family:'Rajdhani',sans-serif;font-weight:500}
+#retry-btn{
+  background:#fff;border:none;color:#000;border-radius:6px;
+  padding:10px 28px;font-size:12px;font-weight:700;cursor:pointer;
+  font-family:'Rajdhani',sans-serif;letter-spacing:1px;text-transform:uppercase;
+}
+#retry-btn:active{opacity:.7}
+
+/* TOP BAR — channel name + back */
+#ph{
+  position:absolute;top:0;left:0;right:0;z-index:20;
+  padding:10px 12px 0;
+  display:flex;align-items:center;gap:10px;
+  transition:opacity .3s;
+}
+#pw.fs.sc #ph{opacity:1}
+#pw.fs #ph{opacity:0;pointer-events:none}
+#pw.sc #ph{opacity:1!important;pointer-events:auto!important}
+#bk{
+  background:rgba(255,255,255,.14);
+  border:1.5px solid rgba(255,255,255,.22);
+  color:#fff;border-radius:8px;
+  width:34px;height:34px;font-size:20px;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;
+  flex-shrink:0;transition:background .15s;
+}
+#bk:active{background:rgba(255,255,255,.3)}
+#p-logo{width:30px;height:30px;border-radius:6px;background:rgba(255,255,255,.1);display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;border:1px solid rgba(255,255,255,.2);}
+#p-logo img{width:100%;height:100%;object-fit:contain;padding:3px}
+#p-logo .pfb{font-size:15px}
+#p-ttl{font-size:13px;font-weight:700;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:'Rajdhani',sans-serif;color:#fff;letter-spacing:.3px}
+#p-qual{
+  font-size:8px;color:#fff;font-weight:700;
+  background:rgba(255,0,0,.75);
+  border-radius:3px;padding:2px 6px;font-family:'Rajdhani',sans-serif;letter-spacing:1.5px;
+  animation:blk 1.6s infinite;
+}
+
+/* ── FIFA+ BOTTOM CONTROLS OVERLAY ── */
+#player-controls{
+  position:absolute;bottom:0;left:0;right:0;z-index:20;
+  padding:0 14px 12px;
+  display:flex;flex-direction:column;gap:6px;
+  transition:opacity .3s;
+}
+#pw.fs.sc #player-controls{opacity:1}
+#pw.fs #player-controls{opacity:0;pointer-events:none}
+#pw.sc #player-controls{opacity:1!important;pointer-events:auto!important}
+
+/* PROGRESS / TIMELINE BAR */
+#prog-wrap{
+  width:100%;height:16px;display:flex;align-items:center;cursor:pointer;
+  padding:6px 0;position:relative;
+}
+#prog-track{
+  width:100%;height:3px;background:rgba(255,255,255,.25);border-radius:3px;
+  position:relative;overflow:visible;
+  transition:height .15s;
+}
+#prog-wrap:hover #prog-track{height:5px}
+#prog-buf{
+  position:absolute;left:0;top:0;bottom:0;
+  background:rgba(255,255,255,.3);border-radius:3px;width:0%;
+  transition:width .3s;
+}
+#prog-fill{
+  position:absolute;left:0;top:0;bottom:0;
+  background:#fff;border-radius:3px;width:0%;
+  transition:width .1s;
+}
+#prog-thumb{
+  position:absolute;top:50%;transform:translate(-50%,-50%);
+  width:13px;height:13px;border-radius:50%;
+  background:#fff;left:0%;
+  box-shadow:0 0 6px rgba(0,0,0,.5);
+  opacity:0;transition:opacity .15s;
+}
+#prog-wrap:hover #prog-thumb{opacity:1}
+#time-display{
+  font-size:10px;color:rgba(255,255,255,.7);
+  font-family:'Rajdhani',sans-serif;font-weight:600;letter-spacing:.3px;
+  white-space:nowrap;
+}
+
+/* CONTROLS ROW */
+#ctrl-row{
+  display:flex;align-items:center;gap:0;
+}
+.pctrl-btn{
+  background:none;border:none;color:#fff;
+  width:38px;height:38px;border-radius:8px;
+  display:flex;align-items:center;justify-content:center;
+  cursor:pointer;font-size:18px;transition:background .12s;
+  flex-shrink:0;
+}
+.pctrl-btn:active{background:rgba(255,255,255,.15)}
+.pctrl-btn.big{width:46px;height:46px;font-size:26px;}
+#ctrl-left{display:flex;align-items:center;gap:0;flex:1}
+#ctrl-right{display:flex;align-items:center;gap:0}
+#vol-wrap{display:flex;align-items:center;gap:4px;padding:0 4px}
+#vol-slider{
+  width:60px;height:3px;background:rgba(255,255,255,.25);
+  border-radius:3px;-webkit-appearance:none;appearance:none;cursor:pointer;outline:none;
+}
+#vol-slider::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;border-radius:50%;background:#fff;cursor:pointer;}
+#live-badge-ctrl{
+  font-size:8px;font-weight:700;color:#fff;
+  background:rgba(255,0,0,.8);border-radius:3px;
+  padding:2px 6px;letter-spacing:1px;font-family:'Rajdhani',sans-serif;
+  animation:blk 1.4s infinite;margin-left:6px;
+}
+
+/* PRE-PANEL (bottom sheet below video) */
+#pre-panel{
+  flex:1;background:#0A1628;overflow-y:auto;
+  padding:14px 12px 14px;display:none;
+  border-top:1px solid rgba(255,255,255,.07);
+}
+#pre-panel.on{display:block}
+.cg{margin-bottom:10px}
+.cg-lbl{font-size:8px;color:rgba(255,255,255,.4);font-weight:700;letter-spacing:2px;text-transform:uppercase;margin-bottom:7px;font-family:'Rajdhani',sans-serif;}
+.cr{display:flex;gap:5px;flex-wrap:wrap}
+.cb{
+  background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);
+  color:rgba(255,255,255,.75);border-radius:7px;
+  padding:5px 12px;font-size:10px;font-weight:700;
+  cursor:pointer;font-family:'Rajdhani',sans-serif;letter-spacing:.5px;
+  white-space:nowrap;flex-shrink:0;transition:all .12s;
+}
+.cb.on{background:rgba(255,255,255,.18);border-color:rgba(255,255,255,.35);color:#fff;}
+.cb:active{opacity:.6;transform:scale(.93)}
+.key-hint{font-size:8px;color:rgba(255,255,255,.2);margin-top:8px;text-align:center;letter-spacing:.3px;font-family:'Rajdhani',sans-serif;}
+
+/* SCREEN HINT & BUFFERS */
+#sm-hint{
+  position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+  background:rgba(0,0,0,.75);color:#fff;
+  font-size:13px;font-weight:700;
+  padding:7px 20px;border-radius:6px;
+  pointer-events:none;opacity:0;transition:opacity .3s;z-index:30;
+  white-space:nowrap;letter-spacing:.8px;font-family:'Rajdhani',sans-serif;
+}
+#sm-hint.show{opacity:1}
+#buf-wr2{height:2px;background:rgba(255,255,255,.05);width:100%;position:absolute;bottom:0;left:0;z-index:15}
+#buf-bar2{height:2px;background:rgba(255,255,255,.5);width:0%;transition:width .3s}
+
+/* ZOOM BAR */
+#zoom-bar{
+  position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+  background:rgba(0,0,0,.8);
+  border:1px solid rgba(14,165,233,.4);
+  border-radius:20px;padding:7px 20px;
+  z-index:30;opacity:0;pointer-events:none;transition:opacity .25s;
+  display:flex;flex-direction:column;align-items:center;gap:5px;
+}
+#zoom-bar.show{opacity:1}
+#zoom-val{font-family:'Bebas Neue',sans-serif;font-size:18px;color:var(--sky3);letter-spacing:2px}
+#zoom-track{width:90px;height:3px;background:rgba(255,255,255,.1);border-radius:3px;overflow:hidden}
+#zoom-fill{height:3px;background:linear-gradient(90deg,var(--sky2),var(--sky3));border-radius:3px;transition:width .15s}
+
+/* ── ADMIN PANEL ── */
+#admin-login-overlay{
+  position:fixed;inset:0;background:rgba(0,0,0,.85);
+  z-index:9999;display:none;align-items:center;justify-content:center;
+  backdrop-filter:blur(8px);
+}
+#admin-login-overlay.on{display:flex}
+.admin-login-box{
+  background:var(--white);border-radius:20px;
+  padding:32px 24px;width:min(340px,90vw);
+  box-shadow:0 20px 60px rgba(0,0,0,.4);
+  border:2px solid var(--sky3);
+  text-align:center;
+}
+.admin-login-title{font-family:'Bebas Neue',sans-serif;font-size:28px;letter-spacing:3px;color:var(--sky2);margin-bottom:4px}
+.admin-login-sub{font-size:11px;color:var(--txt3);margin-bottom:20px;font-family:'Rajdhani',sans-serif;font-weight:600;letter-spacing:1px}
+.admin-pass-input{
+  width:100%;height:46px;background:var(--bg2);
+  border:2px solid var(--brd2);color:var(--txt);
+  border-radius:12px;padding:0 16px;font-size:15px;
+  font-family:'Rajdhani',sans-serif;font-weight:600;
+  outline:none;text-align:center;letter-spacing:4px;
+  transition:border-color .2s;
+}
+.admin-pass-input:focus{border-color:var(--sky)}
+.admin-login-btn{
+  width:100%;height:46px;background:linear-gradient(135deg,var(--sky2),var(--sky3));
+  border:none;color:#fff;border-radius:12px;font-size:15px;font-weight:700;
+  cursor:pointer;font-family:'Rajdhani',sans-serif;letter-spacing:1px;
+  margin-top:12px;box-shadow:0 6px 20px rgba(2,132,199,.35);
+  transition:opacity .15s;
+}
+.admin-login-btn:active{opacity:.7}
+.admin-err{color:var(--red);font-size:11px;margin-top:8px;font-family:'Rajdhani',sans-serif;font-weight:600;min-height:18px}
+
+/* ── ADMIN PANEL MAIN ── */
+#admin-panel{
+  position:fixed;inset:0;background:var(--bg);
+  z-index:9998;display:none;flex-direction:column;overflow:hidden;
+}
+#admin-panel.on{display:flex}
+.admin-hdr{
+  height:56px;flex-shrink:0;
+  background:linear-gradient(135deg,#1a1a2e 0%,#16213e 50%,#0f3460 100%);
+  display:flex;align-items:center;gap:12px;padding:0 14px;
+  box-shadow:0 3px 16px rgba(0,0,0,.4);
+}
+.admin-hdr-title{font-family:'Bebas Neue',sans-serif;font-size:20px;letter-spacing:3px;color:#e94560;flex:1}
+.admin-hdr-badge{font-size:9px;font-weight:700;background:rgba(233,69,96,.2);color:#e94560;border:1px solid rgba(233,69,96,.4);border-radius:6px;padding:3px 8px;letter-spacing:.8px;font-family:'Rajdhani',sans-serif}
+.admin-close-btn{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.2);color:#fff;border-radius:8px;width:34px;height:34px;cursor:pointer;font-size:16px;display:flex;align-items:center;justify-content:center;}
+.admin-tabs{display:flex;background:#fff;border-bottom:1px solid var(--brd2);flex-shrink:0;overflow-x:auto;scrollbar-width:none;}
+.admin-tab{
+  flex-shrink:0;padding:0 16px;height:44px;
+  font-size:11px;font-weight:700;color:var(--txt3);
+  display:flex;align-items:center;gap:5px;cursor:pointer;
+  border-bottom:2px solid transparent;transition:all .15s;
+  font-family:'Rajdhani',sans-serif;letter-spacing:.5px;white-space:nowrap;
+}
+.admin-tab.on{color:#e94560;border-bottom-color:#e94560;background:rgba(233,69,96,.04)}
+.admin-body{flex:1;overflow-y:auto;padding:14px}
+
+/* Admin Cards */
+.admin-card{background:var(--white);border:1px solid var(--brd2);border-radius:14px;margin-bottom:14px;overflow:hidden;box-shadow:var(--shadow-card)}
+.admin-card-hdr{
+  padding:12px 14px;background:linear-gradient(135deg,rgba(14,165,233,.06),transparent);
+  border-bottom:1px solid var(--brd2);
+  font-family:'Bebas Neue',sans-serif;font-size:15px;letter-spacing:1.5px;color:var(--sky2);
+  display:flex;align-items:center;gap:8px;
+}
+.admin-card-body{padding:12px 14px}
+.admin-row{display:flex;gap:8px;margin-bottom:10px;align-items:center}
+.admin-label{font-size:9px;color:var(--txt3);font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;font-family:'Rajdhani',sans-serif;display:block}
+.admin-input{
+  width:100%;background:var(--bg2);border:1.5px solid var(--brd2);
+  color:var(--txt);border-radius:8px;padding:9px 12px;
+  font-size:13px;font-family:'Rajdhani',sans-serif;font-weight:500;outline:none;
+  transition:border-color .2s;
+}
+.admin-input:focus{border-color:var(--sky)}
+.admin-select{-webkit-appearance:none;appearance:none}
+.admin-btn{
+  height:38px;padding:0 14px;border-radius:8px;
+  font-size:12px;font-weight:700;cursor:pointer;
+  font-family:'Rajdhani',sans-serif;letter-spacing:.5px;
+  display:flex;align-items:center;gap:5px;white-space:nowrap;
+  border:none;transition:all .15s;
+}
+.admin-btn:active{opacity:.7;transform:scale(.95)}
+.admin-btn.primary{background:linear-gradient(135deg,var(--sky2),var(--sky3));color:#fff;box-shadow:0 4px 14px rgba(2,132,199,.3)}
+.admin-btn.danger{background:linear-gradient(135deg,#dc2626,#ef4444);color:#fff}
+.admin-btn.success{background:linear-gradient(135deg,#059669,#10b981);color:#fff}
+.admin-btn.secondary{background:var(--bg2);color:var(--txt2);border:1px solid var(--brd2)}
+.admin-btn.gold{background:linear-gradient(135deg,#d97706,#f59e0b);color:#fff}
+.admin-btn.w100{width:100%;justify-content:center}
+
+/* Channel List in Admin */
+.admin-ch-item{
+  display:flex;align-items:center;gap:10px;
+  padding:9px 10px;border-radius:8px;margin-bottom:4px;
+  background:var(--off-white);border:1px solid var(--brd2);
+}
+.admin-ch-num{font-family:'Bebas Neue',sans-serif;font-size:12px;color:var(--txt4);width:18px;flex-shrink:0}
+.admin-ch-logo{width:36px;height:36px;border-radius:7px;background:var(--bg2);display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;border:1px solid var(--brd2)}
+.admin-ch-logo img{width:100%;height:100%;object-fit:contain;padding:3px}
+.admin-ch-info{flex:1;min-width:0}
+.admin-ch-name{font-size:12px;font-weight:700;font-family:'Rajdhani',sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.admin-ch-url{font-size:9px;color:var(--txt3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.admin-ch-btns{display:flex;gap:4px;flex-shrink:0}
+.admin-ch-edit-btn,.admin-ch-del-btn{
+  width:28px;height:28px;border-radius:6px;border:none;cursor:pointer;
+  font-size:13px;display:flex;align-items:center;justify-content:center;
+  transition:all .15s;
+}
+.admin-ch-edit-btn{background:rgba(14,165,233,.1);color:var(--sky2)}
+.admin-ch-del-btn{background:rgba(239,68,68,.1);color:var(--red)}
+.admin-ch-edit-btn:active,.admin-ch-del-btn:active{transform:scale(.88)}
+
+/* Firebase Status */
+.fb-status{display:flex;align-items:center;gap:8px;padding:10px 14px;border-radius:10px;background:var(--off-white);border:1px solid var(--brd2);margin-bottom:12px}
+.fb-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+.fb-dot.connected{background:#10b981;box-shadow:0 0 8px rgba(16,185,129,.5);animation:pulse 1.4s infinite}
+.fb-dot.disconnected{background:var(--red);box-shadow:0 0 8px rgba(239,68,68,.3)}
+.fb-status-txt{font-size:11px;font-weight:700;font-family:'Rajdhani',sans-serif;letter-spacing:.5px}
+.fb-status-sub{font-size:9px;color:var(--txt3);font-family:'Rajdhani',sans-serif;margin-top:1px}
+
+/* Sync badge */
+.sync-badge{font-size:9px;font-weight:700;padding:2px 8px;border-radius:10px;background:rgba(16,185,129,.1);color:#059669;border:1px solid rgba(16,185,129,.25);font-family:'Rajdhani',sans-serif;letter-spacing:.5px}
+.sync-badge.pending{background:rgba(245,158,11,.1);color:#d97706;border-color:rgba(245,158,11,.25)}
+
+/* Edit Modal */
+#edit-ch-modal{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:10000;display:none;align-items:flex-end;backdrop-filter:blur(4px)}
+#edit-ch-modal.on{display:flex}
+.edit-ch-sheet{
+  background:var(--white);border-radius:22px 22px 0 0;
+  padding:24px 16px 32px;width:100%;
+  border-top:2px solid var(--sky3);max-height:90vh;overflow-y:auto;
+}
+.edit-ch-title{font-family:'Bebas Neue',sans-serif;font-size:20px;letter-spacing:2px;color:var(--sky2);margin-bottom:16px}
+
+#add-modal.on{display:flex}
+#add-sh{
+  background:var(--white);border-radius:var(--radl) var(--radl) 0 0;
+  padding:22px 16px 32px;width:100%;
+  border-top:2px solid var(--sky3);
+  box-shadow:0 -8px 30px rgba(14,165,233,.2);
+}
+.sh-ttl2{font-family:'Bebas Neue',sans-serif;font-size:20px;letter-spacing:2px;margin-bottom:16px;color:var(--sky2);}
+.fg{margin-bottom:11px}
+.flbl{font-size:9px;color:var(--txt3);font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:5px;display:block;font-family:'Rajdhani',sans-serif;}
+.fi{
+  width:100%;background:var(--bg2);
+  border:1.5px solid var(--brd2);color:var(--txt);
+  border-radius:var(--rads);padding:9px 12px;
+  font-size:13px;font-family:'Rajdhani',sans-serif;font-weight:500;outline:none;
+  transition:border-color .2s;
+}
+.fi:focus{border-color:var(--sky)}
+select.fi option{background:var(--white)}
+.fbtns{display:flex;gap:9px;margin-top:16px}
+.btn-c{flex:1;background:var(--bg2);border:1px solid var(--brd2);color:var(--txt2);border-radius:var(--rads);padding:12px;font-size:13px;font-weight:700;cursor:pointer;font-family:'Rajdhani',sans-serif;letter-spacing:.5px;}
+.btn-s{flex:2;background:linear-gradient(135deg,var(--sky2),var(--sky3));border:none;color:#fff;border-radius:var(--rads);padding:12px;font-size:13px;font-weight:700;cursor:pointer;font-family:'Rajdhani',sans-serif;letter-spacing:.5px;box-shadow:0 4px 14px rgba(2,132,199,.35);}
+
+/* ── FIXTURE MODAL ── */
+#fix-modal{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:200;display:none;align-items:flex-end;backdrop-filter:blur(4px)}
+#fix-modal.on{display:flex}
+#fix-modal-inner{
+  background:var(--white);border-radius:var(--radl) var(--radl) 0 0;
+  width:100%;max-height:85vh;
+  display:flex;flex-direction:column;
+  border-top:2px solid var(--gold);
+  overflow:hidden;
+  box-shadow:0 -8px 30px rgba(14,165,233,.2);
+}
+.fm-hdr{display:flex;align-items:center;justify-content:space-between;padding:15px 14px 10px;border-bottom:1px solid var(--brd2);flex-shrink:0;}
+.fm-ttl{font-family:'Bebas Neue',sans-serif;font-size:18px;letter-spacing:2px;color:var(--gold2)}
+.fm-close{background:var(--bg2);border:1px solid var(--brd2);color:var(--txt2);border-radius:var(--rads);width:32px;height:32px;cursor:pointer;font-size:14px;display:flex;align-items:center;justify-content:center;}
+.fm-tabs{display:flex;gap:6px;padding:10px 12px;overflow-x:auto;flex-shrink:0}
+.fm-tab{font-size:10px;font-weight:700;color:var(--txt3);padding:5px 12px;border-radius:20px;cursor:pointer;border:1px solid transparent;letter-spacing:.5px;white-space:nowrap;transition:all .15s;font-family:'Rajdhani',sans-serif;}
+.fm-tab.on{background:rgba(245,158,11,.1);border-color:rgba(245,158,11,.3);color:var(--gold2)}
+#fix-list{flex:1;overflow-y:auto;padding:8px 12px 20px}
+.fx-load{text-align:center;padding:30px 14px;color:var(--txt3);font-size:11px;line-height:2.2;font-family:'Rajdhani',sans-serif;font-weight:500}
+.fx-card{background:var(--off-white);border:1px solid var(--brd2);border-radius:12px;padding:12px;margin-bottom:9px}
+.fx-lg{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;gap:6px}
+.fx-lg span{font-size:8px;font-weight:700;color:var(--gold2);text-transform:uppercase;letter-spacing:.6px;font-family:'Rajdhani',sans-serif;}
+.fx-teams{display:flex;align-items:center;gap:6px}
+.fx-t{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px}
+.fx-flag{font-size:26px;line-height:1}
+.fx-nm{font-size:10px;font-weight:700;color:var(--txt2);text-align:center;line-height:1.2;font-family:'Rajdhani',sans-serif;}
+.fx-vs{font-size:13px;font-weight:700;color:var(--txt3);width:24px;text-align:center;font-family:'Bebas Neue',sans-serif;letter-spacing:1px;}
+.fx-ft{margin-top:9px;padding-top:7px;border-top:1px solid var(--brd2)}
+.fx-time{font-size:9px;color:var(--sky2);font-weight:600;font-family:'Rajdhani',sans-serif;}
+.live-badge{background:linear-gradient(135deg,#cc0000,var(--red));color:#fff;font-size:7px;font-weight:700;padding:1.5px 5px;border-radius:3px;letter-spacing:.5px;animation:blk 1s infinite;font-family:'Rajdhani',sans-serif;}
+
+/* ── BOTTOM NAV ── */
+#bnav{
+  position:fixed;bottom:0;left:0;right:0;z-index:40;
+  background:rgba(255,255,255,.97);
+  border-top:1px solid var(--brd2);
+  padding:0 0 env(safe-area-inset-bottom,0);
+  display:flex;height:52px;
+  backdrop-filter:blur(10px);
+  box-shadow:0 -2px 12px rgba(14,165,233,.1);
+}
+.bnav-item{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;cursor:pointer;transition:all .15s;border-top:2px solid transparent;}
+.bnav-item.on{border-top-color:var(--sky)}
+.bnav-item:active{opacity:.5}
+.bnav-ico{font-size:18px;line-height:1}
+.bnav-lbl{font-size:8px;color:var(--txt3);font-weight:700;letter-spacing:.5px;text-transform:uppercase;font-family:'Rajdhani',sans-serif;}
+.bnav-item.on .bnav-lbl{color:var(--sky2)}
+</style>
+</head>
+<body>
+<div id="app">
+
+<!-- HEADER -->
+<div id="hdr">
+  <div class="logo-wrap">
+    <div class="logo-emblem">
+      <div class="logo-emblem-txt">AG</div>
+    </div>
+    <div>
+      <div class="logo-main">AKASH GO</div>
+      <div class="logo-sub"><div class="live-dot-hdr"></div>LIVE TV</div>
+    </div>
+  </div>
+  <div class="srch-wrap">
+    <span class="srch-ico">🔍</span>
+    <input id="srch" type="search" placeholder="Channel খুঁজুন..." oninput="doSearch(this.value)" autocomplete="off" spellcheck="false">
+  </div>
+  <div class="hbtns">
+    <button class="hbtn gold" onclick="openFixModal()">📅 WC</button>
+    <button class="hbtn" onclick="openAdminLogin()">⚙️</button>
+  </div>
+</div>
+
+<!-- CONTENT -->
+<div id="content">
+  <div id="sidebar"><div id="cat-list"></div></div>
+  <div id="main">
+    <!-- HERO -->
+    <div id="hero">
+      <div class="hero-inner">
+        <div class="hero-row">
+          <div class="hero-icon">🏆</div>
+          <div>
+            <div class="hero-title">AKASH GO LIVE TV</div>
+            <div class="hero-sub">Live Channels • HD Quality • Sports & More</div>
+            <div class="hero-tags">
+              <span class="hero-tag live">🔴 LIVE</span>
+              <span class="hero-tag hd">HD STREAM</span>
+              <span class="hero-tag cnt" id="ch-count-tag">Channels</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- QUICK SPORTS STRIP -->
+    <div id="sports-quick"></div>
+    <!-- WC STRIP -->
+    <div id="wc-strip-sec"></div>
+    <!-- CHANNEL LIST -->
+    <div id="ch-list"></div>
+  </div>
+</div>
+</div><!-- /#app -->
+
+<!-- PLAYER OVERLAY -->
+<div id="pw">
+  <div id="vc">
+    <video id="vid" playsinline webkit-playsinline preload="none" crossorigin="anonymous"></video>
+    <!-- gradients -->
+    <div id="vc-top-grad"></div>
+    <div id="vc-bot-grad"></div>
+    <!-- loading -->
+    <div id="ld-ov">
+      <div class="spin"></div>
+      <div class="ld-nm" id="ld-nm">লোড হচ্ছে...</div>
+      <div class="ld-lbl">BUFFERING</div>
+      <div id="buf-wr"><div id="buf-bar"></div></div>
+    </div>
+    <!-- error -->
+    <div id="err-ov">
+      <div style="font-size:40px">📡</div>
+      <p>Server এ সংযোগ হচ্ছে না।<br>অন্য server try করুন।</p>
+      <button id="retry-btn" onclick="retryNext()">পরবর্তী Server →</button>
+    </div>
+    <div id="sm-hint"></div>
+    <div id="buf-wr2"><div id="buf-bar2"></div></div>
+    <div id="zoom-bar">
+      <div id="zoom-val">100%</div>
+      <div id="zoom-track"><div id="zoom-fill" style="width:40%"></div></div>
+    </div>
+    <!-- TOP BAR -->
+    <div id="ph">
+      <button id="bk" onclick="closePlayer()">‹</button>
+      <div id="p-logo"><span class="pfb" id="pfb"></span><img id="pimg" src="" alt="" style="display:none"></div>
+      <div id="p-ttl"></div>
+      <div id="p-qual">LIVE</div>
+    </div>
+    <!-- FIFA+ BOTTOM CONTROLS -->
+    <div id="player-controls">
+      <!-- progress bar -->
+      <div id="prog-wrap" onclick="seekClick(event)">
+        <div id="prog-track">
+          <div id="prog-buf"></div>
+          <div id="prog-fill"></div>
+          <div id="prog-thumb"></div>
+        </div>
+      </div>
+      <!-- controls row -->
+      <div id="ctrl-row">
+        <div id="ctrl-left">
+          <!-- play/pause -->
+          <button class="pctrl-btn big" id="play-pause-btn" onclick="togglePlayPause()">⏸</button>
+          <!-- prev/next ch -->
+          <button class="pctrl-btn" onclick="chNavStep(-1)" title="Prev Ch">⏮</button>
+          <button class="pctrl-btn" onclick="chNavStep(1)" title="Next Ch">⏭</button>
+          <!-- volume -->
+          <div id="vol-wrap">
+            <button class="pctrl-btn" id="vol-btn" onclick="toggleMute()" style="font-size:16px;width:32px;">🔊</button>
+            <input type="range" id="vol-slider" min="0" max="1" step="0.05" value="1" oninput="setVolume(this.value)">
+          </div>
+          <!-- time -->
+          <div id="time-display"><span id="live-badge-ctrl">● LIVE</span></div>
+        </div>
+        <div id="ctrl-right">
+          <!-- server -->
+          <button class="pctrl-btn" onclick="switchSrv((curSrv+1)%(curCh?curCh.s.length:1))" style="font-size:11px;width:auto;padding:0 8px;background:rgba(255,255,255,.1);border-radius:6px;height:32px;font-family:'Rajdhani',sans-serif;font-weight:700;letter-spacing:.5px;" id="srv-quick-btn">SRV 1</button>
+          <!-- zoom + -->
+          <button class="pctrl-btn" onclick="doVideoZoom(.25)" style="font-size:15px;">🔍</button>
+          <!-- fullscreen -->
+          <button class="pctrl-btn" id="fs-btn" onclick="toggleFS()" style="font-size:20px;">⛶</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <!-- PRE-PANEL (settings below video) -->
+  <div id="pre-panel">
+    <div class="cg"><div class="cg-lbl">Server</div><div class="cr" id="pre-srv-row"></div></div>
+    <div class="cg">
+      <div class="cg-lbl">Quality</div>
+      <div class="cr" id="pre-qual-row">
+        <button class="cb on" onclick="setQ(-1,this)">Auto</button>
+        <button class="cb" onclick="setQ(1080,this)">1080p</button>
+        <button class="cb" onclick="setQ(720,this)">720p</button>
+        <button class="cb" onclick="setQ(480,this)">480p</button>
+        <button class="cb" onclick="setQ(360,this)">360p</button>
+      </div>
+    </div>
+    <div class="cr" style="gap:5px;margin-top:6px">
+      <button class="cb" onclick="toggleFS()">⛶ Full</button>
+      <button class="cb" onclick="doVideoZoom(.25)">🔍＋</button>
+      <button class="cb" onclick="doVideoZoom(-.25)">🔍－</button>
+      <button class="cb" onclick="resetVideoZoom()">↺ Reset</button>
+      <button class="cb" onclick="toggleMute()" id="mute-btn2">🔊 Sound</button>
+    </div>
+    <div class="key-hint" style="color: rgba(255,255,255,0.25); margin-top: 10px;">2/8: Ch ↑↓ | 4/6: Server | 5: Full | 9: Mute | */# Web Zoom</div>
+  </div>
+</div>
+
+<!-- Old add-modal removed — use Admin Panel instead -->
+
+<!-- FIXTURE MODAL -->
+<div id="fix-modal">
+  <div id="fix-modal-inner">
+    <div class="fm-hdr">
+      <div class="fm-ttl">📅 FIFA WC 2026 Fixture</div>
+      <button class="fm-close" onclick="closeFixModal()">✕</button>
+    </div>
+    <div class="fm-tabs" id="fm-tabs"></div>
+    <div id="fix-list"><div class="fx-load">🏆 লোড হচ্ছে...</div></div>
+  </div>
+</div>
+
+<!-- BOTTOM NAV -->
+<div id="bnav">
+  <div class="bnav-item on" id="bn-home" onclick="switchNav('home')">
+    <div class="bnav-ico">🏠</div>
+    <div class="bnav-lbl">Home</div>
+  </div>
+  <div class="bnav-item" id="bn-sports" onclick="switchNav('sports')">
+    <div class="bnav-ico">🏆</div>
+    <div class="bnav-lbl">Sports</div>
+  </div>
+  <div class="bnav-item" id="bn-fav" onclick="switchNav('fav')">
+    <div class="bnav-ico">⭐</div>
+    <div class="bnav-lbl">Favorites</div>
+  </div>
+  <div class="bnav-item" id="bn-add" onclick="openAdminLogin()">
+    <div class="bnav-ico">⚙️</div>
+    <div class="bnav-lbl">Admin</div>
+  </div>
+</div>
+
+<div id="dev-footer">
+  <div style="font-size:8px;color:rgba(14,165,233,.3);letter-spacing:.3px">Akash Go</div>
+  <div style="font-size:8px;color:var(--sky2);font-weight:700;letter-spacing:1px;font-family:'Bebas Neue',sans-serif;opacity:.4">LIVE TV</div>
+</div>
+
+<div id="toast"></div>
+
+<!-- ══════════════════════════════════════════
+     ADMIN LOGIN OVERLAY
+══════════════════════════════════════════ -->
+<div id="admin-login-overlay">
+  <div class="admin-login-box">
+    <div style="font-size:36px;margin-bottom:8px">🔐</div>
+    <div class="admin-login-title">ADMIN PANEL</div>
+    <div class="admin-login-sub">PASSWORD দিয়ে প্রবেশ করুন</div>
+    <input class="admin-pass-input" id="admin-pass-field" type="password" placeholder="••••••••" maxlength="20"
+      onkeydown="if(event.key==='Enter')checkAdminPass()">
+    <button class="admin-login-btn" onclick="checkAdminPass()">🔓 প্রবেশ করুন</button>
+    <div class="admin-err" id="admin-err"></div>
+    <button style="margin-top:10px;background:none;border:none;color:var(--txt3);font-size:11px;cursor:pointer;font-family:'Rajdhani',sans-serif;font-weight:600" onclick="closeAdminLogin()">বাতিল করুন ✕</button>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════
+     ADMIN PANEL MAIN
+══════════════════════════════════════════ -->
+<div id="admin-panel">
+  <!-- Header -->
+  <div class="admin-hdr">
+    <div style="font-size:20px">⚙️</div>
+    <div class="admin-hdr-title">ADMIN PANEL</div>
+    <span class="admin-hdr-badge">KAWSAR2370</span>
+    <button class="admin-close-btn" onclick="closeAdminPanel()">✕</button>
+  </div>
+
+  <!-- Tabs -->
+  <div class="admin-tabs">
+    <div class="admin-tab on" id="atab-channels" onclick="switchAdminTab('channels')">📺 চ্যানেল</div>
+    <div class="admin-tab" id="atab-folders" onclick="switchAdminTab('folders')">📁 ফোল্ডার</div>
+    <div class="admin-tab" id="atab-firebase" onclick="switchAdminTab('firebase')">🔥 Firebase</div>
+    <div class="admin-tab" id="atab-password" onclick="switchAdminTab('password')">🔑 পাসওয়ার্ড</div>
+  </div>
+
+  <!-- Body -->
+  <div class="admin-body" id="admin-body">
+    <!-- content loaded dynamically -->
+  </div>
+</div>
+
+<!-- Channel Edit Modal -->
+<div id="edit-ch-modal">
+  <div class="edit-ch-sheet">
+    <div class="edit-ch-title">✏️ চ্যানেল এডিট করুন</div>
+    <input type="hidden" id="edit-folder-id">
+    <input type="hidden" id="edit-ch-original-name">
+    <div style="margin-bottom:10px">
+      <span class="admin-label">চ্যানেলের নাম</span>
+      <input class="admin-input" id="edit-ch-name" placeholder="Channel Name" type="text">
+    </div>
+    <div style="margin-bottom:10px">
+      <span class="admin-label">Stream URL 1 (Primary)</span>
+      <input class="admin-input" id="edit-ch-url1" placeholder="https://...m3u8" type="url">
+    </div>
+    <div style="margin-bottom:10px">
+      <span class="admin-label">Stream URL 2 (Backup)</span>
+      <input class="admin-input" id="edit-ch-url2" placeholder="https://...m3u8 (optional)" type="url">
+    </div>
+    <div style="margin-bottom:10px">
+      <span class="admin-label">Stream URL 3</span>
+      <input class="admin-input" id="edit-ch-url3" placeholder="https://...m3u8 (optional)" type="url">
+    </div>
+    <div style="margin-bottom:10px">
+      <span class="admin-label">Logo URL</span>
+      <input class="admin-input" id="edit-ch-logo" placeholder="https://logo.png" type="url">
+    </div>
+    <div style="margin-bottom:10px">
+      <span class="admin-label">Tag</span>
+      <select class="admin-input admin-select" id="edit-ch-tag">
+        <option value="Live">Live</option>
+        <option value="Sports">Sports</option>
+        <option value="Cricket">Cricket</option>
+        <option value="News">News</option>
+        <option value="Entertainment">Entertainment</option>
+      </select>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:16px">
+      <button class="admin-btn secondary" style="flex:1;justify-content:center" onclick="closeEditModal()">বাতিল</button>
+      <button class="admin-btn primary" style="flex:2;justify-content:center" onclick="saveEditChannel()">✓ সেভ করুন</button>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.7/hls.min.js"></script>
+<script>
+// ════ FIFA WC 2026 SCHEDULE (BDT GMT+6) ════
+const WC2026={
+  groups:[
+    {date:"12 Jun",time:"1:00 AM",t1:"Mexico",t2:"South Africa",grp:"A",venue:"Mexico City",f1:"🇲🇽",f2:"🇿🇦"},
+    {date:"12 Jun",time:"8:00 AM",t1:"Korea Republic",t2:"Czechia",grp:"A",venue:"Guadalajara",f1:"🇰🇷",f2:"🇨🇿"},
+    {date:"13 Jun",time:"1:00 AM",t1:"Canada",t2:"Bosnia",grp:"B",venue:"Toronto",f1:"🇨🇦",f2:"🇧🇦"},
+    {date:"13 Jun",time:"7:00 AM",t1:"USA",t2:"Paraguay",grp:"D",venue:"Los Angeles",f1:"🇺🇸",f2:"🇵🇾"},
+    {date:"14 Jun",time:"1:00 AM",t1:"Qatar",t2:"Switzerland",grp:"B",venue:"San Francisco",f1:"🇶🇦",f2:"🇨🇭"},
+    {date:"14 Jun",time:"4:00 AM",t1:"Brazil",t2:"Morocco",grp:"C",venue:"New York/NJ",f1:"🇧🇷",f2:"🇲🇦"},
+    {date:"14 Jun",time:"7:00 AM",t1:"Haiti",t2:"Scotland",grp:"C",venue:"Boston",f1:"🇭🇹",f2:"🏴󠁧󠁢󠁳󠁣󠁴󠁿"},
+    {date:"14 Jun",time:"10:00 AM",t1:"Australia",t2:"Türkiye",grp:"D",venue:"Vancouver",f1:"🇦🇺",f2:"🇹🇷"},
+    {date:"14 Jun",time:"11:00 PM",t1:"Germany",t2:"Curaçao",grp:"E",venue:"Houston",f1:"🇩🇪",f2:"🇨🇼"},
+    {date:"15 Jun",time:"2:00 AM",t1:"Netherlands",t2:"Japan",grp:"F",venue:"Dallas",f1:"🇳🇱",f2:"🇯🇵"},
+    {date:"15 Jun",time:"5:00 AM",t1:"Côte d'Ivoire",t2:"Ecuador",grp:"E",venue:"Philadelphia",f1:"🇨🇮",f2:"🇪🇨"},
+    {date:"15 Jun",time:"8:00 AM",t1:"Sweden",t2:"Tunisia",grp:"F",venue:"Monterrey",f1:"🇸🇪",f2:"🇹🇳"},
+    {date:"15 Jun",time:"10:00 PM",t1:"Spain",t2:"Cabo Verde",grp:"H",venue:"Atlanta",f1:"🇪🇸",f2:"🇨🇻"},
+    {date:"16 Jun",time:"1:00 AM",t1:"Belgium",t2:"Egypt",grp:"G",venue:"Seattle",f1:"🇧🇪",f2:"🇪🇬"},
+    {date:"16 Jun",time:"4:00 AM",t1:"Saudi Arabia",t2:"Uruguay",grp:"H",venue:"Miami",f1:"🇸🇦",f2:"🇺🇾"},
+    {date:"16 Jun",time:"7:00 AM",t1:"IR Iran",t2:"New Zealand",grp:"G",venue:"Los Angeles",f1:"🇮🇷",f2:"🇳🇿"},
+    {date:"17 Jun",time:"1:00 AM",t1:"France",t2:"Senegal",grp:"I",venue:"New York/NJ",f1:"🇫🇷",f2:"🇸🇳"},
+    {date:"17 Jun",time:"4:00 AM",t1:"Iraq",t2:"Norway",grp:"I",venue:"Boston",f1:"🇮🇶",f2:"🇳🇴"},
+    {date:"17 Jun",time:"7:00 AM",t1:"Argentina",t2:"Algeria",grp:"J",venue:"Kansas City",f1:"🇦🇷",f2:"🇩🇿"},
+    {date:"17 Jun",time:"10:00 PM",t1:"Portugal",t2:"Congo DR",grp:"K",venue:"Houston",f1:"🇵🇹",f2:"🇨🇩"},
+    {date:"18 Jun",time:"2:00 AM",t1:"England",t2:"Croatia",grp:"L",venue:"Dallas",f1:"🏴󠁧󠁢󠁥󠁮󠁧󠁿",f2:"🇭🇷"},
+    {date:"18 Jun",time:"5:00 AM",t1:"Ghana",t2:"Panama",grp:"L",venue:"Toronto",f1:"🇬🇭",f2:"🇵🇦"},
+  ],
+  knockout:[
+    {stage:"R32",date:"29 Jun",time:"1:00 AM",label:"R32: 2A vs 2B",venue:"Los Angeles"},
+    {stage:"R16",date:"4 Jul",time:"11:00 PM",label:"Round of 16 — Match 1",venue:"Houston"},
+    {stage:"QF",date:"10 Jul",time:"2:00 AM",label:"Quarter-Final 1",venue:"Boston"},
+    {stage:"SF",date:"15 Jul",time:"1:00 AM",label:"Semi-Final 1",venue:"Dallas"},
+    {stage:"FINAL",date:"20 Jul",time:"1:00 AM",label:"🏆 Grand Final",venue:"New York/NJ"},
+  ]
+};
+
+// ════ ALL ORIGINAL NATIVE SPORTS CHANNELS ════
+const SPORTS_CHANNELS = [
+  {n:"Akash Go Sports 1",logo:"https://tstatic.akash-go.com/cms-ui/images/custom-content/1780554094519.png",fb:"📡",tag:"Sports",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1724/output/index.m3u8"]},
+  {n:"Sony Sports TEN 1",logo:"https://tstatic.akash-go.com/cms-ui/images/custom-content/1762853147045.png",fb:"🎯",tag:"Sports",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1719/output/index.mpd"],mpd:true,keys:{"208acf1dd8285e488ab00e12af9cd709":"c6528b20e9282fc69c45f654bf7a4456"}},
+  {n:"Sony Sports TEN 2",logo:"https://tstatic.akash-go.com/cms-ui/images/custom-content/1762850019257.png",fb:"🎯",tag:"Sports",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1726/output/index.mpd"],mpd:true,keys:{"b15e8ba438b35d55a357e8575a2624b4":"bae0371018f7ff9d08b40f221288a10f"}},
+  {n:"Sony Sports TEN 5",logo:"https://tstatic.akash-go.com/cms-ui/images/custom-content/1739906861365.png",fb:"🎯",tag:"Sports",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1717/output/index.mpd"],mpd:true,keys:{"fa759d0442b955f482368a4f4bc526e8":"e75e5e13c7578f3e468c32b58f4671fb"}},
+  {n:"Ten Cricket",logo:"https://tstatic.akash-go.com/cms-ui/images/custom-content/1745304841482.png",fb:"🏏",tag:"Cricket",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1727/output/index.mpd"],mpd:true,keys:{"658a46a3c2965a9d8973c613fbe2cad3":"83449876942de0189114093878b1d488"}},
+  {n:"Euro Sports HD",logo:"https://tstatic.akash-go.com/cms-ui/images/custom-content/1765256371720.png",fb:"🏅",tag:"Sports",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1712/output/index.mpd"],mpd:true,keys:{"1ab55b45ca10535ea3e8e44972f7b784":"2d2987fb40a4554db09bd17957e28484"}},
+  {n:"Flash Guys HD",logo:"https://tstatic.akash-go.com/cms-ui/images/custom-content/1770378074527.png",fb:"⚡",tag:"Sports",s:["https://nomawnoijl.gpcdn.net/akash/flashguys/playlist.m3u8"]},
+  {n:"Sports Legends",logo:"https://tstatic.akash-go.com/cms-ui/images/custom-content/1779609962271.png",fb:"🏆",tag:"Sports",s:["https://nomawnoijl.gpcdn.net/akash/sportslegends/playlist.m3u8"]},
+  {n:"Sports Range",logo:"https://tstatic.akash-go.com/cms-ui/images/custom-content/1779610478709.png",fb:"📊",tag:"Sports",s:["https://nomawnoijl.gpcdn.net/akash/sportrange/playlist.m3u8"]},
+  {n:"Thunder Er",logo:"https://tstatic.akash-go.com/cms-ui/images/custom-content/1770380791303.png",fb:"⚡",tag:"Sports",s:["https://nomawnoijl.gpcdn.net/akash/thunder/playlist.m3u8"]},
+  {n:"Fighters",logo:"https://tstatic.akash-go.com/cms-ui/images/custom-content/1770380942670.png",fb:"🥊",tag:"Sports",s:["https://nomawnoijl.gpcdn.net/akash/fighter/playlist.m3u8"]},
+  {n:"Crazy Ex",logo:"https://tstatic.akash-go.com/cms-ui/images/custom-content/1778085745609.png",fb:"🔥",tag:"Sports",s:["https://nomawnoijl.gpcdn.net/akash/crazy_ex/playlist.m3u8"]}
+];
+
+// FOLDER-BASED SYSTEM CONTAINING ALL YOUR PROVIDED USER LINKS PAIRED LOGICALLY
+const FOLDERS = [
+  {
+    id:"akashgo",name:"Akash Go",icon:"📡",iconClass:"blue",desc:"Official Akash DTH Channels",
+    sections:[{name:"Sports",channels: SPORTS_CHANNELS}]
+  },
+  {
+    id:"binge",name:"Binge",icon:"🎬",iconClass:"red",desc:"Binge Entertainment Channels",
+    sections:[{
+      name:"All Channels",
+      channels:[
+        {n:"Ananda TV",fb:"🎬",tag:"Live",s:["https://tvsen6.aynaott.com/anandatv/index.m3u8?e=1779283759&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=504b9350b4703116ca4ab20e4013288e"]},
+        {n:"Bangla TV",fb:"🎬",tag:"Live",s:["https://tvsen6.aynaott.com/banglatv/index.m3u8?e=1779283758&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=f3e9e2737e35147900c0f4add619ead6"]},
+        {n:"Channel 9",fb:"🎬",tag:"Live",s:["https://tvsen6.aynaott.com/channel9/index.m3u8?e=1779283756&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=6d1662351f39dd5277df069a01f46fee"]},
+        {n:"Duronto TV Live",fb:"🎬",tag:"Live",s:["https://tvsen6.aynaott.com/durontotv-live/index.m3u8?e=1779283757&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=3da514e08a15c80daed60a18b3f423fa"]},
+        {n:"Desh TV",fb:"🎬",tag:"Live",s:["https://tvsen6.aynaott.com/deshtv/index.m3u8?e=1779283755&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=9cf4584fd86e1427935f23b30fd28799"]},
+        {n:"Rtv HD",fb:"🎬",tag:"Live",s:["https://tvsen5.aynaott.com/RtvHD/index.m3u8?e=1779283751&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=678f1f8ec03b1af7b76d013d33f45198"]},
+        {n:"ATN Bangla",fb:"🎬",tag:"Live",s:["https://tvsen5.aynaott.com/atnbangla/index.m3u8?e=1779283752&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=e20058ae495a80a83ec09cb9d82b9253"]},
+        {n:"Banglavision",fb:"🎬",tag:"Live",s:["https://tvsen5.aynaott.com/banglavision/index.m3u8?e=1779283750&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=c6bb7760d6eb9b999205a81ca4f4f51c"]},
+        {n:"Maasranga TV",fb:"🎬",tag:"Live",s:["https://tvsen5.aynaott.com/maasrangatv/index.m3u8?e=1779283753&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=d29aadd6d2d6f7a0a28fabc7830ae6e3"]},
+        {n:"Deepto TV HD",fb:"🎬",tag:"Live",s:["https://tvsen5.aynaott.com/DeeptoTVHD/index.m3u8?e=1779283753&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=12455a1472f0cbf29e22967cc44a49c0"]},
+        {n:"T Sports Live HD",fb:"🏆",tag:"Sports",s:["https://tvsen7.aynaott.com/tsports-hd/index.m3u8?e=1779283784&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=3b4c5a2cfa872fa7f91ffbfb4aa0f658"]},
+        {n:"Cricket Gold Link",fb:"🏆",tag:"Sports",s:["https://tvsen6.aynaott.com/CricketGold/index.m3u8?e=1779283786&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=7c79e4f07ef8bf05e35ecffd9e056652"]},
+        {n:"A Sports Premium",fb:"🏆",tag:"Sports",s:["https://tvsen6.aynaott.com/asports/index.m3u8?e=1779283785&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=356b906bf972b824782bb58c1ce0bb22"]},
+        {n:"Ptv Sports Premium",fb:"🏆",tag:"Sports",s:["https://tvsen5.aynaott.com/PtvSports/index.m3u8?e=1779283784&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=db1789e36c278bf538489fac263e0ffb"]},
+        {n:"Golf Channel Pro",fb:"🏆",tag:"Sports",s:["https://tvsen6.aynaott.com/golfchannel/index.m3u8?e=1779283789&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=56943a1262fd47843d1dbaaaf88363bc"]},
+        {n:"Fox Sports 2 Live",fb:"🏆",tag:"Sports",s:["https://tvsen7.aynaott.com/foxsports2/index.m3u8?e=1779283790&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=cbb7f40b4af7be51a91e0629a5ac7238"]},
+        {n:"TSN 2 Live",fb:"🏆",tag:"Sports",s:["https://tvsen7.aynaott.com/tsn2/index.m3u8?e=1779283793&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=636d9b8b83d4316193c2d1c9aad8951c"]},
+        {n:"talkSPORT Engine",fb:"🏆",tag:"Sports",s:["https://tvsen6.aynaott.com/talkSPORT/index.m3u8?e=1779283794&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=24b590ae2b7927c00a9acc3a97bc5d86"]},
+        {n:"ESPN Live Link",fb:"🏆",tag:"Sports",s:["https://tvsen5.aynaott.com/espn/index.m3u8?e=1779283793&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=cf2b4cb8b6c96ab86daee4299c792295"]},
+        {n:"Marquee Sports Premium",fb:"🏆",tag:"Sports",s:["https://tvsen6.aynaott.com/MarqueeSportsNetwork/index.m3u8?e=1779283796&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=a91e537a0eb1a24ed472a508e90fefcc"]},
+        {n:"SportsGrid Live",fb:"🏆",tag:"Sports",s:["https://tvsen6.aynaott.com/SportsGrid/index.m3u8?e=1779283798&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=652ed8ae174a9efdb335fb31355f0fb5"]},
+        {n:"TSN 3 Stream",fb:"🏆",tag:"Sports",s:["https://tvsen7.aynaott.com/tsn3/index.m3u8?e=1779283805&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=fd3b5d71227f183da51caba4325cee10"]},
+        {n:"TSN 1 Stream",fb:"🏆",tag:"Sports",s:["https://tvsen7.aynaott.com/tsn1/index.m3u8?e=1779283805&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=e5ce886378c54bd381b9833b5d57649a"]},
+        {n:"Bloomberg TV Live",fb:"🎬",tag:"Live",s:["https://tvsen6.aynaott.com/bloombergtv/index.m3u8?e=1779283799&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=ecba4c0cf6ffc82d2d0dfc78f69c1061"]},
+        {n:"NFL Pro Stream",fb:"🏆",tag:"Sports",s:["https://tvsen6.aynaott.com/nfl/index.m3u8?e=1779283803&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=1b632116fe249e5c6c5307adc395a1ec"]},
+        {n:"Willow HD Live",fb:"🏆",tag:"Sports",s:["https://tvsen5.aynaott.com/willowhd/index.m3u8?e=1779283803&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=2fe7bf4f892cf09f80087b8146545bad"]},
+        {n:"Pishow TV Master 13",fb:"🎬",tag:"Live",s:["https://cdn-6.pishow.tv/live/13/master.m3u8"]}
+      ]
+    }]
+  },
+  {
+    id:"bdix",name:"BDIX",icon:"🌐",iconClass:"green",desc:"BDIX Local Network Channels",
+    sections:[{
+      name:"All Channels",
+      channels:[
+        {n:"Playz TV Promo",fb:"🌐",tag:"Live",s:["https://playztv.pages.dev/promo/master.m3u8"]},
+        {n:"Deepto TV Alternative",fb:"🌐",tag:"Live",s:["https://byphdgllyk.gpcdn.net/hls/deeptotv/0_1/index.m3u8"]},
+        {n:"Akash Stream 1702",fb:"🌐",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1702/output/index.m3u8"]},
+        {n:"Akash Stream 1701",fb:"🌐",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1701/output/index.m3u8"]},
+        {n:"Akash Stream 1728",fb:"🌐",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1728/output/index.m3u8"]},
+        {n:"Akash Stream 1722",fb:"🌐",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1722/output/index.m3u8"]},
+        {n:"Akash Stream 1705",fb:"🌐",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1705/output/index.m3u8"]},
+        {n:"Akash Stream 1703",fb:"🌐",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1703/output/index.m3u8"]},
+        {n:"Akash Stream 1706",fb:"🌐",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1706/output/index.m3u8"]},
+        {n:"Akash Stream 1708",fb:"🌐",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1708/output/index.m3u8"]},
+        {n:"Akash Stream 1710",fb:"🌐",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1710/output/index.m3u8"]},
+        {n:"Akash Stream 1724",fb:"🌐",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1724/output/index.m3u8"]},
+        {n:"Akash Stream 1711",fb:"🌐",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1711/output/index.m3u8"]},
+        {n:"Akash Stream 1729",fb:"🌐",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1729/output/index.m3u8"]},
+        {n:"SRK TV Playlist",fb:"🌐",tag:"Live",s:["https://srknowapp.ncare.live/srktvhlswodrm/srktv.stream/playlist.m3u8"]}
+      ]
+    }]
+  },
+  {
+    id:"bugsfree",name:"Bugs Free",icon:"🛡️",iconClass:"gold",desc:"Bug Free Premium Channels",
+    sections:[{
+      name:"All Channels",
+      channels:[
+        {n:"Falcon Head Promo",fb:"🛡️",tag:"Live",s:["https://raw.githubusercontent.com/falconcasthoster/promo/refs/heads/main/nolink/master.m3u8"]},
+        {n:"Akash Output 1709",fb:"🛡️",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1709/output/index.m3u8"]},
+        {n:"T Sports HD Mono Track",fb:"🏆",tag:"Sports",s:["https://tvsen7.aynaott.com/tsports-hd/tracks-v1a1/mono.ts.m3u8"]},
+        {n:"T Sports Live Premium",fb:"🏆",tag:"Sports",s:["https://tvsen7.aynaott.com/tsports-hd/index.m3u8?e=1779283784&u=78be6644-0a65-48ec-81a4-089ac65a2619&token=3b4c5a2cfa872fa7f91ffbfb4aa0f658"]},
+        {n:"Akash Output 1702",fb:"🛡️",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1702/output/index.m3u8"]},
+        {n:"Ptv Sports Live Engine",fb:"🏆",tag:"Sports",s:["https://tvsen5.aynaott.com/PtvSports/index.m3u8"]},
+        {n:"TyC Sports Studio",fb:"🏆",tag:"Sports",s:["https://amg26268-amg26268c14-freelivesports-emea-10267.playouts.now.amagi.tv/ts-us-e2-n2/playlist/amg26268-sportsstudio-tycsports-freelivesportsemea/playlist.m3u8"]}
+      ]
+    }]
+  },
+  {
+    id:"prime",name:"Prime Video",icon:"🎥",iconClass:"blue",desc:"Prime Video Live Channels",
+    sections:[{
+      name:"All Channels",
+      channels:[
+        {n:"Prime Video 1709",fb:"🎥",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1709/output/index.m3u8"]},
+        {n:"Prime Video 1702",fb:"🎥",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1702/output/index.m3u8"]},
+        {n:"Prime Video 1705",fb:"🎥",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1705/output/index.m3u8"]},
+        {n:"Prime Video 1703",fb:"🎥",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1703/output/index.m3u8"]},
+        {n:"Prime Video 1704",fb:"🎥",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1704/output/index.m3u8"]},
+        {n:"Prime Video 1701",fb:"🎥",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1701/output/index.m3u8"]},
+        {n:"Prime Video 1706",fb:"🎥",tag:"Live",s:["https://owrcovcrpy.gpcdn.net/bpk-tv/1706/output/index.m3u8"]},
+        {n:"Deepto TV Studio 0_1",fb:"🎥",tag:"Live",s:["https://byphdgllyk.gpcdn.net/hls/deeptotv/0_1/index.m3u8"]},
+        {n:"Enterr10 Bangla Media",fb:"🎥",tag:"Live",s:["https://amg01448-samsungin-enterr10bangla-samsungin-ad-gg.amagi.tv/playlist/amg01448-samsungin-enterr10bangla-samsungin/playlist.m3u8"]},
+        {n:"News18 Bangla Native",fb:"🎥",tag:"Live",s:["https://amg01448-samsungin-news18bangla-samsungin-ad-qy.amagi.tv/playlist/amg01448-samsungin-news18bangla-samsungin/playlist.m3u8"]},
+        {n:"Saudi Quran TV",fb:"🎥",tag:"Live",s:["https://cdn-globecast.akamaized.net/live/eds/saudi_quran/hls_roku/index.m3u8"]},
+        {n:"Saudi Sunnah TV",fb:"🎥",tag:"Live",s:["https://cdn-globecast.akamaized.net/live/eds/saudi_sunnah/hls_roku/index.m3u8"]}
+      ]
+    }]
+  }
+];
+
+const CATS=[
+  {id:"all",lbl:"All",ico:"🔵"},
+  {id:"akashgo",lbl:"Akash",ico:"📡"},
+  {id:"binge",lbl:"Binge",ico:"🎬"},
+  {id:"bdix",lbl:"BDIX",ico:"🌐"},
+  {id:"bugsfree",lbl:"Bugs",ico:"🛡️"},
+  {id:"prime",lbl:"Prime",ico:"🎥"},
+  {id:"fav",lbl:"Fav",ico:"⭐"},
+];
+
+let curCat="all",curCh=null,curSrv=0,hls=null,zoom=1,isFS=false;
+let userChs=[],favs=[];
+let isSearching=false,retryCount=0;
+let globalWebZoom=0.8;
+
+function allChannels(){
+  const base=[];
+  FOLDERS.forEach(f=>{
+    f.sections.forEach(sec=>{
+      sec.channels.forEach(c=>{
+        if(!isDeleted(c.n, f.id)) {
+          base.push({...c,folder:f.id});
+        }
+      });
+    });
+  });
+  
+  userChs.forEach(c => {
+    base.push(c);
+  });
+  
+  return base;
+}
+
+function isDeleted(name, folderId) {
+  try {
+    const dels = JSON.parse(localStorage.getItem("ag_dels") || "[]");
+    return dels.some(d => d.n === name && d.folder === folderId);
+  } catch(e) { return false; }
+}
+
+function boot(){
+  applyLocalMeta();
+  try{userChs=JSON.parse(localStorage.getItem("ag_uc")||"[]")}catch(e){}
+  try{favs=JSON.parse(localStorage.getItem("ag_fv")||"[]")}catch(e){}
+  buildSidebar();showCat("all");setupKeys();setupGestures();
+  updateGlobalCount();
+  // Apply default 80% zoom
+  applyWebZoom(true);
+}
+
+function updateGlobalCount() {
+  const total=allChannels().length;
+  const el=document.getElementById("ch-count-tag");
+  if(el)el.textContent=total+" Channels";
+}
+
+function switchNav(tab){
+  document.querySelectorAll(".bnav-item").forEach(i=>i.classList.remove("on"));
+  const el=document.getElementById("bn-"+tab);
+  if(el)el.classList.add("on");
+  if(tab==="home")showCat("all");
+  else if(tab==="sports"){
+    showCat("all");
+    setTimeout(()=>{
+      const el=document.querySelector(".sports-strip");
+      if(el)el.scrollIntoView({behavior:"smooth"});
+    },100);
+  }
+  else if(tab==="fav")showCat("fav");
+}
+
+function buildSidebar(){
+  document.getElementById("cat-list").innerHTML=CATS.map(c=>`
+    <div class="cat${curCat===c.id?" on":""}" id="ct-${c.id}" onclick="showCat('${c.id}')">
+      <div class="cat-ico">${c.ico}</div>
+      <div class="cat-lbl">${c.lbl}</div>
+    </div>`).join("");
+}
+function activateCat(id){
+  document.querySelectorAll(".cat").forEach(e=>e.classList.toggle("on",e.id==="ct-"+id));
+}
+
+function showCat(id){
+  curCat=id;isSearching=false;
+  document.getElementById("srch").value="";
+  activateCat(id);
+  const hero=document.getElementById("hero");
+  const sq=document.getElementById("sports-quick");
+  const wc=document.getElementById("wc-strip-sec");
+  if(id==="all"){
+    hero.classList.add("on");
+    buildQuickStrip();sq.classList.add("on");
+    buildWCStrip();wc.classList.add("on");
+  }else{
+    hero.classList.remove("on");
+    sq.classList.remove("on");wc.classList.remove("on");
+  }
+  renderChs();
+}
+
+// Quick lists mapping function
+function buildQuickStrip(){
+  const sq=document.getElementById("sports-quick");
+  const activeSports = SPORTS_CHANNELS.filter(ch => !isDeleted(ch.n, "akashgo"));
+  const chs=activeSports.slice(0,10);
+  sq.innerHTML=`<div class="sec-hd">⚡ Quick Sports</div>
+  <div class="sports-strip">${chs.map(ch=>{
+    const logoEl=ch.logo?`<img src="${ch.logo}" alt="" onerror="this.style.display='none'">`:`<span class="spc-logo-fb">${ch.fb||"📺"}</span>`;
+    return`<div class="spc" onclick="playCh('${esc(ch.n)}')">
+      <div class="spc-logo">${logoEl}</div>
+      <div class="spc-nm">${ch.n.replace(/ HD/,"").replace(/Sony Sports /,"Sony ").replace(/Akash Go /,"")}</div>
+      <div class="spc-live"><span style="font-size:6px;color:#EF4444">●</span>LIVE</div>
+    </div>`;
+  }).join("")}</div>`;
+}
+
+function buildWCStrip(){
+  const wc=document.getElementById("wc-strip-sec");
+  const today=new Date();
+  const upcoming=WC2026.groups.filter(m=>isMatchUpcoming(m,today)).slice(0,8);
+  if(!upcoming.length){wc.classList.remove("on");return;}
+  const cards=upcoming.map(m=>{
+    const isToday=isMatchToday(m,today);
+    return`<div class="wc-card">
+      <div class="wc-card-top">🏆 WC 2026 · GRP ${m.grp}${isToday?'<span class="wc-today-tag">TODAY</span>':""}</div>
+      <div class="wc-teams">
+        <div class="wc-team"><div class="wc-flag">${m.f1}</div><div class="wc-tnm">${m.t1}</div></div>
+        <div class="wc-vs">VS</div>
+        <div class="wc-team"><div class="wc-flag">${m.f2}</div><div class="wc-tnm">${m.t2}</div></div>
+      </div>
+      <div class="wc-footer">📅 ${m.date} • ⏰ ${m.time} BDT</div>
+    </div>`;
+  }).join("");
+  wc.innerHTML=`<div class="sec-hd">🏆 FIFA WC 2026 <span class="sec-count">${upcoming.length} Upcoming</span></div>
+  <div class="wc-strip">${cards}</div>`;
+}
+
+function renderChs(q=""){
+  const list=document.getElementById("ch-list");
+  const allChsAvailable = allChannels();
+
+  if(q){
+    const chs=allChsAvailable.filter(c=>c.n.toLowerCase().includes(q.toLowerCase()));
+    if(!chs.length){list.innerHTML=`<div class="empty"><div class="empty-ico">🔍</div><p>কোনো channel পাওয়া যায়নি</p></div>`;return;}
+    list.innerHTML=`<div class="sec-hd">🔍 ফলাফল <span class="sec-count">${chs.length}</span></div>`+chs.map((ch,i)=>chCard(ch,i+1)).join("");
+    return;
+  }
+  if(curCat==="fav"){
+    const chs=allChsAvailable.filter(c=>favs.includes(c.n));
+    if(!chs.length){list.innerHTML=`<div class="empty"><div class="empty-ico">⭐</div><p>কোনো favorite channel নেই</p></div>`;return;}
+    list.innerHTML=`<div class="sec-hd">⭐ Favorites <span class="sec-count">${chs.length}</span></div>`+chs.map((ch,i)=>chCard(ch,i+1)).join("");
+    return;
+  }
+
+  let foldersToShow=FOLDERS;
+  if(curCat!=="all")foldersToShow=FOLDERS.filter(f=>f.id===curCat);
+
+  let html="";
+
+  if(curCat==="all"){
+    const activeSportsHome = SPORTS_CHANNELS.filter(c => !isDeleted(c.n, "akashgo"));
+    const customSports = userChs.filter(c => c.folder === "akashgo" && (c.tag === "Sports" || c.tag === "Cricket"));
+    const finalSportsHome = [...activeSportsHome, ...customSports];
+
+    html+=`<div class="folder-section" id="fs-sports-home">
+      <div class="folder-header" onclick="toggleFolder('sports-home')">
+        <div class="folder-icon blue">🏆</div>
+        <div>
+          <div class="folder-title">Sports Channels</div>
+          <div style="font-size:9px;color:var(--txt3);font-family:'Rajdhani',sans-serif;font-weight:500;margin-top:1px">Live Sports — সব চ্যানেল</div>
+        </div>
+        <div class="folder-meta">
+          ${finalSportsHome.length?`<span class="folder-badge live">LIVE</span>`:""}
+          <span class="folder-badge cnt">${finalSportsHome.length} Ch</span>
+        </div>
+        <div class="folder-chevron open" id="chev-sports-home">›</div>
+      </div>
+      <div class="folder-body open" id="fb-sports-home">
+        ${finalSportsHome.map((ch,i)=>chCard(ch,i+1)).join("")}
+      </div>
+    </div>`;
+  }
+
+  foldersToShow.forEach(f=>{
+    const currentFolderChannels = allChsAvailable.filter(c => c.folder === f.id);
+    if(curCat==="all"&&f.id==="akashgo") return; 
+    
+    const isOpen=localStorage.getItem("fold_"+f.id)!=="0";
+    let bodyHtml="";
+    
+    if(currentFolderChannels.length === 0){
+      bodyHtml+=`<div class="empty" style="padding:20px 14px"><div class="empty-ico" style="font-size:28px">📭</div><p>শীঘ্রই আসছে</p></div>`;
+    } else {
+      const sports=currentFolderChannels.filter(c=>c.tag==="Sports"||c.tag==="Cricket");
+      const others=currentFolderChannels.filter(c=>c.tag!=="Sports"&&c.tag!=="Cricket");
+      
+      if(sports.length&&others.length){
+        bodyHtml+=`<div class="sub-sec-hd">🏆 Sports</div>`;
+        bodyHtml+=sports.map((ch,i)=>chCard(ch,i+1)).join("");
+        bodyHtml+=`<div class="sub-sec-hd">📺 Others</div>`;
+        bodyHtml+=others.map((ch,i)=>chCard(ch,sports.length+i+1)).join("");
+      }else{
+        bodyHtml+=currentFolderChannels.map((ch,i)=>chCard(ch,i+1)).join("");
+      }
+    }
+
+    html+=`<div class="folder-section" id="fs-${f.id}">
+      <div class="folder-header" onclick="toggleFolder('${f.id}')">
+        <div class="folder-icon ${f.iconClass}">${f.icon}</div>
+        <div>
+          <div class="folder-title">${f.name}</div>
+          <div style="font-size:9px;color:var(--txt3);font-family:'Rajdhani',sans-serif;font-weight:500;margin-top:1px">${f.desc}</div>
+        </div>
+        <div class="folder-meta">
+          ${currentFolderChannels.length?`<span class="folder-badge live">LIVE</span>`:""}
+          <span class="folder-badge cnt">${currentFolderChannels.length||"Soon"}</span>
+        </div>
+        <div class="folder-chevron${isOpen?" open":""}" id="chev-${f.id}">›</div>
+      </div>
+      <div class="folder-body${isOpen?" open":""}" id="fb-${f.id}">${bodyHtml}</div>
+    </div>`;
+  });
+
+  if(!html)html=`<div class="empty"><div class="empty-ico">📭</div><p>কোনো channel নেই</p></div>`;
+  list.innerHTML=html;
+}
+
+function toggleFolder(id){
+  const body=document.getElementById("fb-"+id);
+  const chev=document.getElementById("chev-"+id);
+  if(!body)return;
+  const isOpen=body.classList.toggle("open");
+  if(chev)chev.classList.toggle("open",isOpen);
+  localStorage.setItem("fold_"+id,isOpen?"1":"0");
+}
+
+function chCard(ch,num=0){
+  const isFav=favs.includes(ch.n);
+  const logoEl=ch.logo?`<img src="${ch.logo}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">`:"";
+  const fbEl=`<span class="ch-logo-fb" style="${ch.logo?"display:none":""}">${ch.fb||"📺"}</span>`;
+  const isPlaying=curCh&&curCh.n===ch.n;
+  
+  const targetFolder = ch.folder || "akashgo";
+
+  return`<div class="ch${isPlaying?" playing":""}" onclick="playCh('${esc(ch.n)}')">
+    ${num?`<div class="ch-num">${num}</div>`:""}
+    <div class="ch-logo">${logoEl}${fbEl}</div>
+    <div class="ch-info">
+      <div class="ch-nm">${ch.n}</div>
+      <div class="ch-sub">
+        <div class="ch-live-dot"></div>
+        <span class="ch-tag">${ch.tag||"Live"}</span>
+        <span style="font-size:8px;color:var(--txt4)">•</span>
+        <span style="font-size:8px;font-family:'Rajdhani',sans-serif;font-weight:600;color:var(--txt3)">${ch.mpd?"MPD":"HLS"}</span>
+      </div>
+    </div>
+    ${ch.s && ch.s.length>1?`<span class="ch-srv-badge">${ch.s.length}S</span>`:""}
+    <span class="ch-fav${isFav?" on":""}" onclick="toggleFav(event,'${esc(ch.n)}')">${isFav?"★":"☆"}</span>
+    <span class="ch-del" title="ডিলিট করুন" onclick="deleteCh(event, '${esc(ch.n)}', '${targetFolder}')">🗑️</span>
+  </div>`;
+}
+
+function esc(s){return s.replace(/\\/g,"\\\\").replace(/'/g,"\\'")}
+
+function toggleFav(e,name){
+  e.stopPropagation();
+  const i=favs.indexOf(name);
+  if(i>=0)favs.splice(i,1);else favs.push(name);
+  localStorage.setItem("ag_fv",JSON.stringify(favs));
+  renderChs();
+}
+
+function deleteCh(e, name, folderId) {
+  e.stopPropagation();
+  if(!confirm(`আপনি কি নিশ্চিতভাবে "${name}" চ্যানেলটি ডিলিট করতে চান?`)) return;
+  
+  const localIdx = userChs.findIndex(u => u.n === name && u.folder === folderId);
+  if(localIdx >= 0) {
+    userChs.splice(localIdx, 1);
+    localStorage.setItem("ag_uc", JSON.stringify(userChs));
+  } else {
+    try {
+      const dels = JSON.parse(localStorage.getItem("ag_dels") || "[]");
+      if(!dels.some(d => d.n === name && d.folder === folderId)) {
+        dels.push({n: name, folder: folderId});
+        localStorage.setItem("ag_dels", JSON.stringify(dels));
+      }
+    } catch(err) {}
+  }
+  
+  toast("❌ চ্যানেল ডিলিট করা হয়েছে");
+  updateGlobalCount();
+  buildQuickStrip();
+  renderChs();
+}
+
+function doSearch(q){
+  isSearching=!!q;
+  document.getElementById("hero").classList.remove("on");
+  document.getElementById("sports-quick").classList.remove("on");
+  document.getElementById("wc-strip-sec").classList.remove("on");
+  renderChs(q);
+}
+
+function findChannel(name){
+  return allChannels().find(c=>c.n===name)||null;
+}
+
+function playCh(name){
+  const ch=findChannel(name);
+  if(!ch)return;
+  curCh=ch;curSrv=0;retryCount=0;
+  openPlayer(ch,0);
+}
+
+function openPlayer(ch,srvIdx){
+  curSrv=srvIdx;
+  const pw=document.getElementById("pw");
+  pw.classList.add("on");
+  document.body.style.overflow="hidden";
+  document.getElementById("p-ttl").textContent=ch.n;
+  document.getElementById("p-qual").textContent="LIVE";
+  const pfb=document.getElementById("pfb");
+  const pimg=document.getElementById("pimg");
+  if(ch.logo){
+    pimg.src=ch.logo;pimg.style.display="block";pfb.style.display="none";
+    pimg.onerror=()=>{pimg.style.display="none";pfb.style.display="block"};
+  }else{pfb.textContent=ch.fb||"📺";pfb.style.display="block";pimg.style.display="none";}
+  document.getElementById("ld-nm").textContent=ch.n;
+  
+  // Permanent inline layout servers mapped correctly in bottom pre-panel
+  const el=document.getElementById("pre-srv-row");
+  if(el && ch.s)el.innerHTML=ch.s.map((_,i)=>`<button class="cb${i===srvIdx?" on":""}" onclick="switchSrv(${i})">Server ${i+1}</button>`).join("");
+
+  document.getElementById("pre-panel").classList.add("on");
+  showLoadOv(true);
+  // sync play button
+  const ppBtn=document.getElementById("play-pause-btn");if(ppBtn)ppBtn.textContent="⏸";
+  // sync volume slider
+  const vSlider=document.getElementById("vol-slider");if(vSlider)vSlider.value=1;
+  // srv quick btn
+  const srvQ=document.getElementById("srv-quick-btn");if(srvQ)srvQ.textContent="SRV "+(srvIdx+1)+(ch.s&&ch.s.length>1?" / "+ch.s.length:"");
+  startProgTimer();
+  if(ch.s && ch.s[srvIdx]) loadStream(ch.s[srvIdx]);
+  renderChs();
+}
+
+function loadStream(url){
+  const vid=document.getElementById("vid");
+  showErrOv(false);showLoadOv(true);
+  clearBufSim();startBufSim();
+  if(hls){hls.destroy();hls=null;}
+  vid.src="";
+  vid.muted=false;
+
+  if(url.includes(".m3u8")&&Hls.isSupported()){
+    hls=new Hls({
+      // ── Buffer tuning (low-latency live) ──
+      maxBufferLength:8,          // target buffer 8s (less memory, faster start)
+      maxMaxBufferLength:16,      // hard cap 16s
+      maxBufferSize:20*1024*1024, // 20MB max buffer size
+      maxBufferHole:0.5,          // tolerate 0.5s holes
+      highBufferWatchdogPeriod:2, // check every 2s
+      nudgeMaxRetry:5,            // nudge stall up to 5 times
+
+      // ── Low latency ──
+      lowLatencyMode:true,
+      liveSyncDurationCount:2,    // stay 2 segments behind live edge
+      liveMaxLatencyDurationCount:5,
+
+      // ── Network timeouts ──
+      fragLoadingTimeOut:12000,
+      fragLoadingMaxRetry:4,
+      fragLoadingRetryDelay:500,
+      fragLoadingMaxRetryTimeout:4000,
+      manifestLoadingTimeOut:12000,
+      manifestLoadingMaxRetry:3,
+      manifestLoadingRetryDelay:500,
+      levelLoadingTimeOut:12000,
+      levelLoadingMaxRetry:3,
+      levelLoadingRetryDelay:500,
+
+      // ── ABR / quality ──
+      startLevel:-1,              // auto select starting level
+      abrEwmaDefaultEstimate:500000, // assume 500kbps start
+      abrBandWidthFactor:0.9,
+      abrBandWidthUpFactor:0.6,
+    });
+    hls.loadSource(url);
+    hls.attachMedia(vid);
+    hls.on(Hls.Events.MANIFEST_PARSED,()=>{
+      vid.play().catch(()=>{vid.muted=true;vid.play().catch(()=>{});});
+    });
+    hls.on(Hls.Events.ERROR,(e,d)=>{
+      if(d.fatal){
+        if(d.type===Hls.ErrorTypes.NETWORK_ERROR){
+          if(retryCount<3){
+            retryCount++;
+            setTimeout(()=>{
+              try{hls.startLoad();}catch(ex){loadStream(url);}
+            },1500*retryCount);
+          }else{showErrOv(true);showLoadOv(false);clearBufSim();}
+        }else if(d.type===Hls.ErrorTypes.MEDIA_ERROR){
+          if(retryCount<2){retryCount++;hls.recoverMediaError();}
+          else{showErrOv(true);showLoadOv(false);clearBufSim();}
+        }else{showErrOv(true);showLoadOv(false);clearBufSim();}
+      }
+    });
+    hls.on(Hls.Events.FRAG_LOADED,()=>{showLoadOv(false);clearBufSim();});
+    hls.on(Hls.Events.LEVEL_SWITCHED,()=>{updateQualLabel();});
+  }else if(vid.canPlayType("application/vnd.apple.mpegurl")){
+    vid.src=url;
+    vid.addEventListener("loadeddata",()=>{showLoadOv(false);clearBufSim();},{once:true});
+    vid.addEventListener("error",()=>{showErrOv(true);showLoadOv(false);clearBufSim();},{once:true});
+    vid.play().catch(()=>{});
+  }else{
+    vid.src=url;vid.play().catch(()=>{});
+    vid.addEventListener("loadeddata",()=>{showLoadOv(false);clearBufSim();},{once:true});
+    vid.addEventListener("error",()=>{showErrOv(true);showLoadOv(false);clearBufSim();},{once:true});
+  }
+  vid.onplaying=()=>{showLoadOv(false);clearBufSim();updateQualLabel();const b=document.getElementById("play-pause-btn");if(b)b.textContent="⏸";startProgTimer();};
+  vid.onwaiting=()=>{showLoadOv(true);};
+  vid.onpause=()=>{const b=document.getElementById("play-pause-btn");if(b)b.textContent="▶";};
+  vid.oncanplay=()=>{showLoadOv(false);};
+  // stall watchdog — if stuck buffering >15s, auto-retry
+  clearTimeout(window._stallWd);
+  window._stallWd=setTimeout(()=>{
+    if(!vid.paused&&vid.readyState<3&&curCh){
+      retryCount++;
+      if(retryCount<=3)loadStream(url);
+      else showErrOv(true);
+    }
+  },15000);
+}
+
+function showLoadOv(v){document.getElementById("ld-ov").style.display=v?"flex":"none";}
+function showErrOv(v){document.getElementById("err-ov").style.display=v?"flex":"none";}
+
+let _bsi=null,_bpct=0;
+function startBufSim(){
+  _bpct=0;
+  _bsi=setInterval(()=>{
+    _bpct=Math.min(_bpct+Math.random()*15,95);
+    document.getElementById("buf-bar").style.width=_bpct+"%";
+    document.getElementById("buf-bar2").style.width=_bpct+"%";
+  },200);
+}
+function clearBufSim(){
+  clearInterval(_bsi);
+  ["buf-bar","buf-bar2"].forEach(id=>{
+    const el=document.getElementById(id);
+    if(el){el.style.width="100%";setTimeout(()=>{el.style.width="0%"},500);}
+  });
+}
+
+function switchSrv(i){
+  if(!curCh||i>=curCh.s.length)return;
+  curSrv=i;retryCount=0;
+  document.querySelectorAll("#pre-srv-row .cb").forEach((b,j)=>b.classList.toggle("on",j===i));
+  const srvQ=document.getElementById("srv-quick-btn");if(srvQ)srvQ.textContent="SRV "+(i+1)+(curCh.s.length>1?" / "+curCh.s.length:"");
+  loadStream(curCh.s[i]);toast("Server "+(i+1)+" →");
+}
+
+function retryNext(){
+  if(!curCh)return;
+  switchSrv((curSrv+1)%curCh.s.length);
+}
+
+function setQ(res,btn){
+  if(!hls)return;
+  document.querySelectorAll("#pre-qual-row .cb").forEach(b=>b.classList.remove("on"));
+  if(btn)btn.classList.add("on");
+  if(res===-1){hls.currentLevel=-1;hls.loadLevel=-1;toast("Auto Quality");return;}
+  let best=-1;
+  hls.levels.forEach((l,i)=>{if(l.height===res)best=i;});
+  if(best<0){let diff=9999;hls.levels.forEach((l,i)=>{if(Math.abs(l.height-res)<diff){diff=Math.abs(l.height-res);best=i;}});}
+  if(best>=0){hls.currentLevel=best;hls.loadLevel=best;}
+  toast("Quality: "+res+"p");
+}
+
+function updateQualLabel(){
+  if(!hls||hls.currentLevel<0)return;
+  const l=hls.levels[hls.currentLevel];
+  if(l)document.getElementById("p-qual").textContent=l.height+"p";
+}
+
+function closePlayer(){
+  const pw=document.getElementById("pw");
+  pw.classList.remove("on","fs","sc");
+  document.body.style.overflow="";
+  if(hls){hls.destroy();hls=null;}
+  const vid=document.getElementById("vid");
+  vid.src="";vid.pause();
+  document.getElementById("pre-panel").classList.remove("on");
+  showLoadOv(false);showErrOv(false);
+  clearTimeout(window._stallWd);
+  stopProgTimer();
+  isFS=false;zoom=1;curCh=null;renderChs();
+  if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
+}
+
+function toggleFS(){
+  const pw=document.getElementById("pw");
+  isFS=!isFS;pw.classList.toggle("fs",isFS);
+  if(isFS){
+    pw.classList.add("sc");
+    setTimeout(()=>pw.classList.remove("sc"),3500);
+    document.getElementById("pre-panel").classList.remove("on");
+    const el=document.getElementById("vc");
+    const rfs=el.requestFullscreen||el.webkitRequestFullscreen||el.mozRequestFullScreen;
+    if(rfs)rfs.call(el).catch(()=>{});
+  }else{
+    pw.classList.remove("sc");
+    document.getElementById("pre-panel").classList.add("on");
+    const efs=document.exitFullscreen||document.webkitExitFullscreen;
+    if(efs&&document.fullscreenElement)efs.call(document).catch(()=>{});
+  }
+  zoom=1;applyVideoZoom();
+}
+
+function doZoom(d){
+  globalWebZoom = Math.min(Math.max(globalWebZoom+d, 0.6), 2.0);
+  applyWebZoom();
+}
+
+function doVideoZoom(d){
+  zoom = Math.min(Math.max(zoom+d,0.5),3);
+  applyVideoZoom();
+  showZoomBar();
+}
+
+function resetVideoZoom(){
+  zoom=1;
+  applyVideoZoom();
+  showZoomBar();
+}
+
+function resetZoom(){
+  globalWebZoom=0.8;
+  applyWebZoom();
+}
+
+function applyVideoZoom(){document.getElementById("vid").style.transform=`scale(${zoom})`;}
+function applyWebZoom(silent){
+  document.body.style.transform = `scale(${globalWebZoom})`;
+  document.body.style.width = `${100 / globalWebZoom}%`;
+  document.body.style.height = `${100 / globalWebZoom}%`;
+  if(!silent) toast("Web Zoom: " + Math.round(globalWebZoom*100) + "%");
+}
+
+function showZoomBar(){
+  const zb=document.getElementById("zoom-bar");
+  document.getElementById("zoom-val").textContent=Math.round(zoom*100)+"%";
+  document.getElementById("zoom-fill").style.width=((zoom-0.5)/2.5*100)+"%";
+  zb.classList.add("show");clearTimeout(window._zbt);
+  window._zbt=setTimeout(()=>zb.classList.remove("show"),2000);
+}
+
+function toggleMute(){
+  const v=document.getElementById("vid");
+  v.muted=!v.muted;
+  const ico = v.muted ? "🔇" : "🔊";
+  const btn=document.getElementById("vol-btn");if(btn)btn.textContent=ico;
+  document.getElementById("mute-btn2").textContent=(v.muted?"🔇 Muted":"🔊 Sound");
+  showHint(v.muted?"🔇 Muted":"🔊 Sound");
+}
+
+function togglePlayPause(){
+  const v=document.getElementById("vid");
+  const btn=document.getElementById("play-pause-btn");
+  if(v.paused){v.play().catch(()=>{});if(btn)btn.textContent="⏸";}
+  else{v.pause();if(btn)btn.textContent="▶";}
+}
+
+function setVolume(val){
+  const v=document.getElementById("vid");
+  v.volume=parseFloat(val);
+  v.muted=parseFloat(val)===0;
+  const btn=document.getElementById("vol-btn");
+  if(btn)btn.textContent=parseFloat(val)===0?"🔇":parseFloat(val)<0.5?"🔉":"🔊";
+}
+
+function seekClick(e){
+  // Live stream — no real seek, just show hint
+  showHint("⏱ Live Stream");
+}
+
+// Update progress bar visually (live = always at end)
+let _progTimer=null;
+function startProgTimer(){
+  clearInterval(_progTimer);
+  const fill=document.getElementById("prog-fill");
+  const thumb=document.getElementById("prog-thumb");
+  const buf=document.getElementById("prog-buf");
+  if(fill){fill.style.width="100%";fill.style.transition="none";}
+  if(thumb){thumb.style.left="100%";}
+  if(buf){buf.style.width="100%";}
+}
+function stopProgTimer(){
+  clearInterval(_progTimer);
+  const fill=document.getElementById("prog-fill");
+  const thumb=document.getElementById("prog-thumb");
+  if(fill){fill.style.width="0%";}
+  if(thumb){thumb.style.left="0%";}
+}
+
+function visibleChs(){
+  const activeAll = allChannels();
+  if(curCat==="fav")return activeAll.filter(c=>favs.includes(c.n));
+  if(curCat==="all") {
+    const activeSportsHome = SPORTS_CHANNELS.filter(c => !isDeleted(c.n, "akashgo"));
+    return [...activeSportsHome, ...activeAll];
+  }
+  return activeAll.filter(x=>x.folder===curCat);
+}
+
+function chNavStep(dir){
+  let chs=visibleChs();
+  const seen=new Set();chs=chs.filter(c=>{if(seen.has(c.n))return false;seen.add(c.n);return true;});
+  if(!chs.length)return;
+  let idx=chs.findIndex(c=>c.n===(curCh&&curCh.n));
+  if(idx<0)idx=0;
+  else idx=Math.max(0,Math.min(chs.length-1,idx+dir));
+  playCh(chs[idx].n);
+  showHint((dir<0?"⬆ ":"⬇ ")+chs[idx].n);
+}
+
+function showHint(msg){
+  const h=document.getElementById("sm-hint");
+  h.textContent=msg;h.classList.add("show");
+  clearTimeout(window._ht);window._ht=setTimeout(()=>h.classList.remove("show"),2000);
+}
+
+function setupKeys(){
+  document.addEventListener("keydown",e=>{
+    switch(e.key){
+      case"2":if(curCh)chNavStep(-1);break;
+      case"8":if(curCh)chNavStep(1);break;
+      case"4":case"ArrowLeft":if(curCh&&curSrv>0)switchSrv(curSrv-1);break;
+      case"6":case"ArrowRight":if(curCh&&curSrv<curCh.s.length-1)switchSrv(curSrv+1);break;
+      case"5":if(curCh)toggleFS();break;
+      case"9":if(curCh)toggleMute();break;
+      case"*":doZoom(.20);break; 
+      case"#":doZoom(-.20);break; 
+      case"0":resetZoom();break;
+      case"Escape":if(curCh)closePlayer();break;
+      case"f":case"F":if(curCh)toggleFS();break;
+      case"ArrowUp":if(curCh){e.preventDefault();chNavStep(-1);}break;
+      case"ArrowDown":if(curCh){e.preventDefault();chNavStep(1);}break;
+      case" ":if(curCh){e.preventDefault();const v=document.getElementById("vid");v.paused?v.play():v.pause();}break;
+    }
+  });
+}
+
+function setupGestures(){
+  const vc=document.getElementById("vc");
+  let sx=0,sy=0,lt=0;
+  vc.addEventListener("touchstart",e=>{
+    sx=e.touches[0].clientX;sy=e.touches[0].clientY;
+    const now=Date.now();
+    if(now-lt<280)toggleFS();
+    lt=now;
+    if(isFS){
+      const pw=document.getElementById("pw");
+      pw.classList.add("sc");clearTimeout(window._sct);
+      window._sct=setTimeout(()=>pw.classList.remove("sc"),3500);
+    }
+  },{passive:true});
+  vc.addEventListener("touchend",e=>{
+    const dx=e.changedTouches[0].clientX-sx;
+    const dy=e.changedTouches[0].clientY-sy;
+    if(Math.abs(dx)>60&&Math.abs(dy)<50){
+      if(dx<0&&curCh&&curSrv<curCh.s.length-1)switchSrv(curSrv+1);
+      else if(dx>0&&curSrv>0)switchSrv(curSrv-1);
+    }
+  },{passive:true});
+}
+
+function openAdd(){document.getElementById("add-modal").classList.add("on");}
+function closeAdd(){
+  document.getElementById("add-modal").classList.remove("on");
+  ["a-name","a-url","a-logo"].forEach(i=>document.getElementById(i).value="");
+}
+function saveAdd(){
+  const f=document.getElementById("a-folder").value;
+  const n=document.getElementById("a-name").value.trim();
+  const u=document.getElementById("a-url").value.trim();
+  const l=document.getElementById("a-logo").value.trim();
+  if(!n||!u){toast("❌ নাম ও URL দিন");return;}
+  
+  const isSports = n.toLowerCase().includes("sports") || n.toLowerCase().includes("cricket");
+  const targetTag = isSports ? "Sports" : "Live";
+  
+  userChs.push({n, folder: f, logo: l, fb: isSports ? "🏆" : "📺", tag: targetTag, s: [u]});
+  localStorage.setItem("ag_uc",JSON.stringify(userChs));
+  closeAdd();
+  toast("✅ ক্যাটাগরিতে Channel যোগ হয়েছে!");
+  updateGlobalCount();
+  buildQuickStrip();
+  renderChs();
+}
+
+// ── FIXTURE MODAL ──
+function openFixModal(){
+  document.getElementById("fix-modal").classList.add("on");
+  buildFixTabs("worldcup");loadFixtures("worldcup");
+}
+function closeFixModal(){document.getElementById("fix-modal").classList.remove("on");}
+function buildFixTabs(active){
+  const tabs=[{id:"worldcup",lbl:"🏆 WC 2026"},{id:"football",lbl:"⚽ Football"},{id:"cricket",lbl:"🏏 Cricket"}];
+  document.getElementById("fm-tabs").innerHTML=tabs.map(t=>`<div class="fm-tab${active===t.id?" on":""}" onclick="loadFixtures('${t.id}',this)">${t.lbl}</div>`).join("");
+}
+async function loadFixtures(sport,tabEl){
+  if(tabEl){document.querySelectorAll(".fm-tab").forEach(b=>b.classList.remove("on"));tabEl.classList.add("on");}
+  const list=document.getElementById("fix-list");
+  list.innerHTML=`<div class="fx-load">⏳ লোড হচ্ছে...</div>`;
+  if(sport==="worldcup"){
+    const today=new Date();
+    const curFil=window._wcFil||"All";
+    const filterBar=document.createElement("div");
+    filterBar.id="fm-wc-filter";
+    filterBar.style.cssText="display:flex;gap:5px;overflow-x:auto;padding:0 12px 8px;flex-shrink:0;scrollbar-width:none;margin-top:4px";
+    const filters=["All","Group A","Group B","Group C","Group D","Group E","Group F","R32","R16","QF","SF","Final"];
+    filterBar.innerHTML=filters.map(f=>`<button style="flex-shrink:0;font-size:9px;font-weight:700;padding:4px 10px;border-radius:20px;cursor:pointer;white-space:nowrap;border:1px solid ${f===curFil?'rgba(14,165,233,.4)':'rgba(14,165,233,.1)'};background:${f===curFil?'rgba(14,165,233,.12)':'rgba(14,165,233,.03)'};color:${f===curFil?'var(--sky2)':'var(--txt3)'};font-family:'Rajdhani',sans-serif" onclick="wcFilter('${f}')">${f}</button>`).join("");
+    document.getElementById("fix-modal-inner").insertBefore(filterBar,list);
+    let matches=WC2026.groups;
+    if(curFil!=="All"&&curFil.startsWith("Group ")){const g=curFil.replace("Group ","");matches=WC2026.groups.filter(m=>m.grp===g);}
+    const upcoming=matches.filter(m=>isMatchUpcoming(m,today));
+    const past=matches.filter(m=>!isMatchUpcoming(m,today));
+    let html="";
+    if(past.length){html+=`<div style="font-size:8px;font-weight:700;color:var(--txt3);letter-spacing:1px;text-transform:uppercase;padding:4px 2px 6px;font-family:'Rajdhani',sans-serif">✅ খেলা হয়ে গেছে</div>`;html+=past.slice(-3).reverse().map(m=>renderFxCard(m,today)).join("");}
+    if(upcoming.length){if(past.length)html+=`<div style="font-size:8px;font-weight:700;color:var(--sky2);letter-spacing:1px;text-transform:uppercase;padding:10px 2px 6px;font-family:'Rajdhani',sans-serif">📅 আসছে</div>`;html+=upcoming.map(m=>renderFxCard(m,today)).join("");}
+    const koStages=["R32","R16","QF","SF","FINAL"];
+    const stageMap={R32:"Round of 32",R16:"Round of 16",QF:"Quarter-Final",SF:"Semi-Final",FINAL:"🏆 Grand Final"};
+    koStages.forEach(s=>{
+      if(curFil!=="All")return;
+      const ms=WC2026.knockout.filter(m=>m.stage===s&&isMatchUpcoming(m,today));
+      if(!ms.length)return;
+      html+=`<div style="font-size:9px;font-weight:700;color:${s==="FINAL"?"var(--gold)":"var(--sky2)"};letter-spacing:1px;text-transform:uppercase;padding:10px 2px 6px;font-family:'Rajdhani',sans-serif">⚡ ${stageMap[s]}</div>`;
+      html+=ms.map(m=>`<div class="fx-card" style="border-color:${s==="FINAL"?"rgba(245,158,11,.3)":""}">
+        <div class="fx-lg"><span>${stageMap[m.stage]}</span></div>
+        <div style="font-size:13px;font-weight:700;color:${s==="FINAL"?"var(--gold)":"var(--txt)"};padding:6px 0;text-align:center;font-family:'Rajdhani',sans-serif">${m.label}</div>
+        <div class="fx-ft"><div class="fx-time">📅 ${m.date} 2026 • ⏰ ${m.time} BDT</div><div style="font-size:9px;color:var(--txt3);margin-top:2px">📍 ${m.venue}</div></div>
+      </div>`).join("");
+    });
+    if(!html)html=`<div class="fx-load">🏆 এই filter এ কোনো upcoming match নেই</div>`;
+    list.innerHTML=html;return;
+  }
+  if(sport==="cricket"){
+    try{
+      const r=await fetch("https://api.cricapi.com/v1/currentMatches?apikey=apifree&offset=0",{signal:AbortSignal.timeout(6000)});
+      if(r.ok){
+        const d=await r.json();
+        if(d.data&&d.data.length){
+          list.innerHTML=d.data.slice(0,20).map(m=>{
+            const live=m.matchStarted&&!m.matchEnded;
+            const t1=m.teams?.[0]||"Team 1",t2=m.teams?.[1]||"Team 2";
+            return`<div class="fx-card" style="${live?"border-color:rgba(239,68,68,.3)":""}">
+              <div class="fx-lg"><span>${(m.matchType||"CRICKET").toUpperCase()} • ${m.series||""}</span>${live?'<span class="live-badge">LIVE</span>':''}</div>
+              <div class="fx-teams">
+                <div class="fx-t"><div class="fx-flag">🏏</div><div class="fx-nm">${t1.substring(0,12)}</div></div>
+                <div class="fx-vs">VS</div>
+                <div class="fx-t"><div class="fx-flag">🏏</div><div class="fx-nm">${t2.substring(0,12)}</div></div>
+              </div>
+              <div class="fx-ft"><div class="fx-time">${bdTime(m.dateTimeGMT||m.date)}</div></div>
+            </div>`;
+          }).join("");return;
+        }
+      }
+    }catch(e){}
+    list.innerHTML=`<div class="fx-load">🏏 Cricket fixture লোড হচ্ছে না।</div>`;return;
+  }
+  if(sport==="football"){
+    try{
+      const today=new Date().toISOString().split("T")[0];
+      const leagues=[4328,4332,4335,4346];
+      const results=await Promise.allSettled(leagues.map(lid=>
+        fetch(`https://www.thesportsdb.com/api/v1/json/3/eventsday.php?d=${today}&l=${lid}`,{signal:AbortSignal.timeout(5000)}).then(r=>r.json())
+      ));
+      let allEvents=[];
+      results.forEach(r=>{if(r.status==="fulfilled"&&r.value.events)allEvents=[...allEvents,...r.value.events];});
+      if(allEvents.length){
+        list.innerHTML=allEvents.slice(0,25).map(ev=>{
+          const live=["In Progress","1H","2H","HT"].includes(ev.strStatus);
+          const sc=ev.intHomeScore!=null?`${ev.intHomeScore} - ${ev.intAwayScore}`:"";
+          return`<div class="fx-card" style="${live?"border-color:rgba(239,68,68,.3)":""}">
+            <div class="fx-lg"><span>${ev.strLeague||"Football"}</span>${live?'<span class="live-badge">LIVE</span>':''}</div>
+            <div class="fx-teams">
+              <div class="fx-t"><div class="fx-flag">⚽</div><div class="fx-nm">${(ev.strHomeTeam||"").substring(0,12)}</div></div>
+              <div class="fx-vs">${sc||"VS"}</div>
+              <div class="fx-t"><div class="fx-flag">⚽</div><div class="fx-nm">${(ev.strAwayTeam||"").substring(0,12)}</div></div>
+            </div>
+            <div class="fx-ft"><div class="fx-time">${bdTime(ev.dateEvent+"T"+(ev.strTime||"00:00:00"))}</div></div>
+          </div>`;
+        }).join("");return;
+      }
+    }catch(e){}
+    list.innerHTML=`<div class="fx-load">⚽ Football fixture লোড হচ্ছে না।</div>`;return;
+  }
+}
+
+function renderFxCard(m,today){
+  const isToday=isMatchToday(m,today);
+  const isPast=!isMatchUpcoming(m,today);
+  return`<div class="fx-card" style="${isToday?"border-color:rgba(14,165,233,.35);background:rgba(14,165,233,.04)":isPast?"opacity:.5":""}">
+    <div class="fx-lg">
+      <span>🏆 FIFA WC 2026 · Group ${m.grp}</span>
+      ${isToday?`<span class="live-badge">TODAY</span>`:isPast?`<span style="font-size:7px;background:var(--bg2);color:var(--txt3);padding:2px 6px;border-radius:3px;font-family:'Rajdhani',sans-serif;font-weight:700">FT</span>`:""}
+    </div>
+    <div class="fx-teams">
+      <div class="fx-t"><div class="fx-flag">${m.f1}</div><div class="fx-nm">${m.t1}</div></div>
+      <div class="fx-vs">VS</div>
+      <div class="fx-t"><div class="fx-flag">${m.f2}</div><div class="fx-nm">${m.t2}</div></div>
+    </div>
+    <div class="fx-ft">
+      <div class="fx-time">📅 ${m.date} 2026 • ⏰ ${m.time} BDT</div>
+      <div style="font-size:9px;color:var(--txt3);margin-top:2px;font-family:'Rajdhani',sans-serif">📍 ${m.venue}</div>
+    </div>
+  </div>`;
+}
+
+function wcFilter(f){
+  window._wcFil=f;
+  const old=document.getElementById("fm-wc-filter");if(old)old.remove();
+  loadFixtures("worldcup");
+}
+
+function isMatchUpcoming(m,today){
+  const months={"Jan":0,"Feb":1,"Mar":2,"Apr":3,"May":4,"Jun":5,"Jul":6,"Aug":7,"Sep":8,"Oct":9,"Nov":10,"Dec":11};
+  const p=m.date.split(" ");if(p.length<2)return false;
+  const d=parseInt(p[0]),mo=months[p[1]];
+  if(isNaN(d)||mo===undefined)return false;
+  return new Date(2026,mo,d)>=new Date(today.getFullYear(),today.getMonth(),today.getDate());
+}
+function isMatchToday(m,today){
+  const months={"Jan":0,"Feb":1,"Mar":2,"Apr":3,"May":4,"Jun":5,"Jul":6,"Aug":7,"Sep":8,"Oct":9,"Nov":10,"Dec":11};
+  const p=m.date.split(" ");if(p.length<2)return false;
+  const d=parseInt(p[0]),mo=months[p[1]];
+  if(isNaN(d)||mo===undefined)return false;
+  return new Date(2026,mo,d).toDateString()===today.toDateString();
+}
+function bdTime(dtStr){
+  if(!dtStr)return"--";
+  try{
+    const d=new Date(dtStr);
+    d.setMinutes(d.getMinutes()+d.getTimezoneOffset()+360);
+    const h=d.getHours(),min=d.getMinutes();
+    const ampm=h>=12?"PM":"AM";const h12=h%12||12;
+    const days=["রবি","সোম","মঙ্গল","বুধ","বৃহস্পতি","শুক্র","শনি"];
+    return`${days[d.getDay()]} ${h12}:${String(min).padStart(2,"0")} ${ampm}`;
+  }catch(e){return dtStr}
+}
+
+function toast(msg){
+  const t=document.getElementById("toast");
+  t.textContent=msg;t.classList.add("on");
+  clearTimeout(window._tt);window._tt=setTimeout(()=>t.classList.remove("on"),2500);
+}
+
+document.addEventListener("fullscreenchange",()=>{if(!document.fullscreenElement)isFS=false;});
+document.addEventListener("DOMContentLoaded",boot);
+
+// ═══════════════════════════════════════════════════════
+//  ADMIN PANEL SYSTEM
+//  Password: @Kawsar2370
+// ═══════════════════════════════════════════════════════
+
+const ADMIN_PASS_KEY = "ag_admin_pass";
+const DEFAULT_PASS = "@Kawsar2370";
+
+function getAdminPass() {
+  return localStorage.getItem(ADMIN_PASS_KEY) || DEFAULT_PASS;
+}
+
+// Override openAdd to require admin login
+function openAdd() {
+  openAdminLogin();
+}
+
+function openAdminLogin() {
+  document.getElementById("admin-login-overlay").classList.add("on");
+  document.getElementById("admin-pass-field").value = "";
+  document.getElementById("admin-err").textContent = "";
+  setTimeout(() => document.getElementById("admin-pass-field").focus(), 100);
+}
+
+function closeAdminLogin() {
+  document.getElementById("admin-login-overlay").classList.remove("on");
+}
+
+function checkAdminPass() {
+  const entered = document.getElementById("admin-pass-field").value;
+  if(entered === getAdminPass()) {
+    closeAdminLogin();
+    openAdminPanel();
+  } else {
+    document.getElementById("admin-err").textContent = "❌ ভুল পাসওয়ার্ড! আবার চেষ্টা করুন।";
+    document.getElementById("admin-pass-field").value = "";
+    document.getElementById("admin-pass-field").focus();
+  }
+}
+
+function openAdminPanel() {
+  document.getElementById("admin-panel").classList.add("on");
+  switchAdminTab("channels");
+}
+
+function closeAdminPanel() {
+  document.getElementById("admin-panel").classList.remove("on");
+}
+
+function switchAdminTab(tab) {
+  document.querySelectorAll(".admin-tab").forEach(t => t.classList.remove("on"));
+  const el = document.getElementById("atab-" + tab);
+  if(el) el.classList.add("on");
+  
+  const body = document.getElementById("admin-body");
+  if(tab === "channels") renderAdminChannels();
+  else if(tab === "folders") renderAdminFolders();
+  else if(tab === "firebase") renderAdminFirebase();
+  else if(tab === "password") renderAdminPassword();
+}
+
+// ─── TAB: CHANNELS ───
+function renderAdminChannels() {
+  const body = document.getElementById("admin-body");
+  
+  // Build folder selector
+  const folderOpts = FOLDERS.map(f => `<option value="${f.id}">${f.icon} ${f.name}</option>`).join("");
+  
+  let html = `
+    <div class="admin-card">
+      <div class="admin-card-hdr">➕ নতুন চ্যানেল যোগ করুন</div>
+      <div class="admin-card-body">
+        <div style="margin-bottom:10px">
+          <span class="admin-label">ফোল্ডার *</span>
+          <select class="admin-input admin-select" id="nc-folder">${folderOpts}</select>
+        </div>
+        <div style="margin-bottom:10px">
+          <span class="admin-label">চ্যানেলের নাম *</span>
+          <input class="admin-input" id="nc-name" placeholder="যেমন: Star Sports 1" type="text">
+        </div>
+        <div style="margin-bottom:10px">
+          <span class="admin-label">Stream URL 1 *</span>
+          <input class="admin-input" id="nc-url1" placeholder="https://...m3u8" type="url">
+        </div>
+        <div style="margin-bottom:10px">
+          <span class="admin-label">Stream URL 2 (Backup)</span>
+          <input class="admin-input" id="nc-url2" placeholder="https://...m3u8 (optional)" type="url">
+        </div>
+        <div style="margin-bottom:10px">
+          <span class="admin-label">Stream URL 3</span>
+          <input class="admin-input" id="nc-url3" placeholder="https://...m3u8 (optional)" type="url">
+        </div>
+        <div style="margin-bottom:10px">
+          <span class="admin-label">Logo URL</span>
+          <input class="admin-input" id="nc-logo" placeholder="https://logo.png" type="url">
+        </div>
+        <div style="margin-bottom:10px">
+          <span class="admin-label">Tag</span>
+          <select class="admin-input admin-select" id="nc-tag">
+            <option value="Live">Live</option>
+            <option value="Sports">Sports</option>
+            <option value="Cricket">Cricket</option>
+            <option value="News">News</option>
+            <option value="Entertainment">Entertainment</option>
+          </select>
+        </div>
+        <button class="admin-btn primary w100" onclick="adminAddChannel()" style="margin-top:4px">
+          ✓ চ্যানেল যোগ করুন ${window._fbReady ? '<span class="sync-badge" style="margin-left:6px">🔥 Firebase</span>' : '<span class="sync-badge pending" style="margin-left:6px">💾 Local</span>'}
+        </button>
+      </div>
+    </div>`;
+
+  // List channels by folder
+  FOLDERS.forEach(f => {
+    const channels = getAllChannelsInFolder(f.id);
+    if(!channels.length) return;
+    
+    html += `
+      <div class="admin-card">
+        <div class="admin-card-hdr">${f.icon} ${f.name} <span class="sync-badge" style="margin-left:auto">${channels.length} Ch</span></div>
+        <div class="admin-card-body">`;
+    
+    channels.forEach((ch, i) => {
+      const logoEl = ch.logo 
+        ? `<img src="${ch.logo}" alt="" onerror="this.style.display='none'">` 
+        : `<span style="font-size:18px">${ch.fb||"📺"}</span>`;
+      html += `
+        <div class="admin-ch-item">
+          <div class="admin-ch-num">${i+1}</div>
+          <div class="admin-ch-logo">${logoEl}</div>
+          <div class="admin-ch-info">
+            <div class="admin-ch-name">${ch.n}</div>
+            <div class="admin-ch-url">${ch.s && ch.s[0] ? ch.s[0].substring(0,40)+'...' : 'No URL'}</div>
+          </div>
+          <div class="admin-ch-btns">
+            <button class="admin-ch-edit-btn" onclick="openEditChannel('${esc(ch.n)}','${f.id}')" title="Edit">✏️</button>
+            <button class="admin-ch-del-btn" onclick="adminDeleteChannel('${esc(ch.n)}','${f.id}')" title="Delete">🗑️</button>
+          </div>
+        </div>`;
+    });
+    
+    html += `</div></div>`;
+  });
+
+  body.innerHTML = html;
+}
+
+function getAllChannelsInFolder(folderId) {
+  const folder = FOLDERS.find(f => f.id === folderId);
+  if(!folder) return [];
+  const result = [];
+  folder.sections.forEach(sec => {
+    sec.channels.forEach(ch => {
+      if(!isDeleted(ch.n, folderId)) {
+        result.push({...ch, folder: folderId});
+      }
+    });
+  });
+  // Add userChs for this folder
+  userChs.filter(c => c.folder === folderId).forEach(c => result.push(c));
+  return result;
+}
+
+async function adminAddChannel() {
+  const folder = document.getElementById("nc-folder").value;
+  const name = document.getElementById("nc-name").value.trim();
+  const url1 = document.getElementById("nc-url1").value.trim();
+  const url2 = document.getElementById("nc-url2").value.trim();
+  const url3 = document.getElementById("nc-url3").value.trim();
+  const logo = document.getElementById("nc-logo").value.trim();
+  const tag = document.getElementById("nc-tag").value;
+  
+  if(!name || !url1) { toast("❌ নাম ও URL 1 দিন"); return; }
+  
+  const urls = [url1];
+  if(url2) urls.push(url2);
+  if(url3) urls.push(url3);
+  
+  const isSports = tag === "Sports" || tag === "Cricket";
+  const ch = {
+    n: name, folder, logo, fb: isSports ? "🏆" : "📺",
+    tag, s: urls
+  };
+  
+  // Add to local
+  userChs.push(ch);
+  localStorage.setItem("ag_uc", JSON.stringify(userChs));
+  
+  // Sync to Firebase if connected
+  if(window._fbReady) {
+    const key = name.replace(/[^a-zA-Z0-9]/g, "_");
+    const fbCh = {...ch};
+    // Save to folders path (main data source)
+    await window.pushToFirebase(`akashgo/folders/${folder}/channels/${key}`, fbCh);
+    // Also save to extraChannels so other devices pick it up via sync
+    await window.pushToFirebase(`akashgo/extraChannels/${folder}_${key}`, fbCh);
+    toast("✅ চ্যানেল Firebase-এ সেভ হয়েছে! সব device-এ sync হবে।");
+  } else {
+    toast("✅ চ্যানেল locally যোগ হয়েছে! (Firebase connect করলে sync হবে)");
+  }
+  
+  // Clear form
+  ["nc-name","nc-url1","nc-url2","nc-url3","nc-logo"].forEach(id => {
+    const el = document.getElementById(id);
+    if(el) el.value = "";
+  });
+  
+  updateGlobalCount();
+  buildQuickStrip();
+  renderChs();
+  renderAdminChannels();
+}
+
+function openEditChannel(name, folderId) {
+  const allChs = getAllChannelsInFolder(folderId);
+  const ch = allChs.find(c => c.n === name);
+  if(!ch) return;
+  
+  document.getElementById("edit-folder-id").value = folderId;
+  document.getElementById("edit-ch-original-name").value = name;
+  document.getElementById("edit-ch-name").value = ch.n;
+  document.getElementById("edit-ch-url1").value = ch.s && ch.s[0] ? ch.s[0] : "";
+  document.getElementById("edit-ch-url2").value = ch.s && ch.s[1] ? ch.s[1] : "";
+  document.getElementById("edit-ch-url3").value = ch.s && ch.s[2] ? ch.s[2] : "";
+  document.getElementById("edit-ch-logo").value = ch.logo || "";
+  document.getElementById("edit-ch-tag").value = ch.tag || "Live";
+  
+  document.getElementById("edit-ch-modal").classList.add("on");
+}
+
+function closeEditModal() {
+  document.getElementById("edit-ch-modal").classList.remove("on");
+}
+
+async function saveEditChannel() {
+  const originalName = document.getElementById("edit-ch-original-name").value;
+  const folderId = document.getElementById("edit-folder-id").value;
+  const newName = document.getElementById("edit-ch-name").value.trim();
+  const url1 = document.getElementById("edit-ch-url1").value.trim();
+  const url2 = document.getElementById("edit-ch-url2").value.trim();
+  const url3 = document.getElementById("edit-ch-url3").value.trim();
+  const logo = document.getElementById("edit-ch-logo").value.trim();
+  const tag = document.getElementById("edit-ch-tag").value;
+  
+  if(!newName || !url1) { toast("❌ নাম ও URL দিন"); return; }
+  
+  const urls = [url1];
+  if(url2) urls.push(url2);
+  if(url3) urls.push(url3);
+  
+  const isSports = tag === "Sports" || tag === "Cricket";
+  
+  // Update in userChs
+  const idx = userChs.findIndex(c => c.n === originalName && c.folder === folderId);
+  if(idx >= 0) {
+    userChs[idx] = {...userChs[idx], n: newName, s: urls, logo, tag, fb: isSports ? "🏆" : "📺"};
+    localStorage.setItem("ag_uc", JSON.stringify(userChs));
+  } else {
+    // It's a built-in channel — mark original as deleted, add new version
+    const dels = JSON.parse(localStorage.getItem("ag_dels") || "[]");
+    if(!dels.some(d => d.n === originalName && d.folder === folderId)) {
+      dels.push({n: originalName, folder: folderId});
+      localStorage.setItem("ag_dels", JSON.stringify(dels));
+    }
+    const newCh = {n: newName, folder: folderId, logo, fb: isSports ? "🏆" : "📺", tag, s: urls};
+    userChs.push(newCh);
+    localStorage.setItem("ag_uc", JSON.stringify(userChs));
+  }
+  
+  // Firebase sync
+  if(window._fbReady) {
+    const key = newName.replace(/[^a-zA-Z0-9]/g, "_");
+    const oldKey = originalName.replace(/[^a-zA-Z0-9]/g, "_");
+    if(oldKey !== key) {
+      await window.removeFromFirebase(`akashgo/folders/${folderId}/channels/${oldKey}`);
+    }
+    await window.pushToFirebase(`akashgo/folders/${folderId}/channels/${key}`, {
+      n: newName, folder: folderId, logo, tag, fb: isSports ? "🏆" : "📺", s: urls
+    });
+    toast("✅ চ্যানেল Firebase-এ আপডেট হয়েছে!");
+  } else {
+    toast("✅ চ্যানেল আপডেট হয়েছে!");
+  }
+  
+  closeEditModal();
+  updateGlobalCount();
+  buildQuickStrip();
+  renderChs();
+  renderAdminChannels();
+}
+
+async function adminDeleteChannel(name, folderId) {
+  if(!confirm(`"${name}" চ্যানেলটি সব device থেকে ডিলিট করবেন?`)) return;
+  
+  // Local delete
+  const localIdx = userChs.findIndex(u => u.n === name && u.folder === folderId);
+  if(localIdx >= 0) {
+    userChs.splice(localIdx, 1);
+    localStorage.setItem("ag_uc", JSON.stringify(userChs));
+  } else {
+    const dels = JSON.parse(localStorage.getItem("ag_dels") || "[]");
+    if(!dels.some(d => d.n === name && d.folder === folderId)) {
+      dels.push({n: name, folder: folderId});
+      localStorage.setItem("ag_dels", JSON.stringify(dels));
+    }
+  }
+  
+  // Firebase delete
+  if(window._fbReady) {
+    const key = name.replace(/[^a-zA-Z0-9]/g, "_");
+    await window.removeFromFirebase(`akashgo/folders/${folderId}/channels/${key}`);
+    
+    // Also mark as deleted in Firebase so all devices skip it
+    await window.pushToFirebase(`akashgo/deleted/${folderId}_${key}`, {n: name, folder: folderId, deleted: true});
+    toast("🔥 Firebase থেকে ডিলিট হয়েছে!");
+  } else {
+    toast("❌ চ্যানেল ডিলিট হয়েছে (local)");
+  }
+  
+  updateGlobalCount();
+  buildQuickStrip();
+  renderChs();
+  renderAdminChannels();
+}
+
+// ─── TAB: FOLDERS ───
+function renderAdminFolders() {
+  const body = document.getElementById("admin-body");
+  
+  let html = `<div class="admin-card">
+    <div class="admin-card-hdr">📁 ফোল্ডার ম্যানেজ করুন</div>
+    <div class="admin-card-body">
+      <p style="font-size:11px;color:var(--txt3);font-family:'Rajdhani',sans-serif;margin-bottom:14px;line-height:1.6">
+        যেকোনো ফোল্ডারের নাম, আইকন বা বিবরণ পরিবর্তন করুন। Firebase চালু থাকলে সব device-এ একসাথে আপডেট হবে।
+      </p>`;
+  
+  FOLDERS.forEach(f => {
+    html += `
+      <div class="admin-ch-item" style="margin-bottom:10px;flex-direction:column;align-items:stretch;gap:8px">
+        <div style="display:flex;align-items:center;gap:10px">
+          <div class="admin-ch-logo" style="width:40px;height:40px;font-size:20px">${f.icon}</div>
+          <div style="flex:1">
+            <div style="font-size:13px;font-weight:700;font-family:'Rajdhani',sans-serif">${f.name}</div>
+            <div style="font-size:9px;color:var(--txt3);font-family:'Rajdhani',sans-serif">${f.id} • ${f.desc}</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <div style="flex:1">
+            <span class="admin-label">ফোল্ডার নাম</span>
+            <input class="admin-input" id="fn-${f.id}" value="${f.name}" type="text" style="font-size:12px;padding:7px 10px">
+          </div>
+          <div style="flex:1">
+            <span class="admin-label">আইকন (Emoji)</span>
+            <input class="admin-input" id="fi-${f.id}" value="${f.icon}" type="text" style="font-size:16px;padding:7px 10px;text-align:center">
+          </div>
+        </div>
+        <div>
+          <span class="admin-label">বিবরণ</span>
+          <input class="admin-input" id="fd-${f.id}" value="${f.desc}" type="text" style="font-size:12px;padding:7px 10px">
+        </div>
+        <button class="admin-btn success w100" onclick="saveFolderMeta('${f.id}')">💾 সেভ করুন</button>
+      </div>`;
+  });
+  
+  html += `</div></div>
+  
+  <div class="admin-card">
+    <div class="admin-card-hdr">📋 Sidebar Category পরিবর্তন</div>
+    <div class="admin-card-body">`;
+  
+  CATS.forEach(c => {
+    if(c.id === "fav") return;
+    html += `
+      <div style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
+        <input class="admin-input" id="cat-ico-${c.id}" value="${c.ico}" type="text" style="width:50px;text-align:center;font-size:16px;padding:6px;flex-shrink:0">
+        <input class="admin-input" id="cat-lbl-${c.id}" value="${c.lbl}" type="text" style="flex:1;font-size:12px;padding:7px 10px">
+        <button class="admin-btn secondary" style="height:36px;padding:0 10px;font-size:11px" onclick="saveCatMeta('${c.id}')">💾</button>
+      </div>`;
+  });
+  
+  html += `</div></div>`;
+  body.innerHTML = html;
+}
+
+async function saveFolderMeta(folderId) {
+  const folder = FOLDERS.find(f => f.id === folderId);
+  if(!folder) return;
+  
+  const newName = document.getElementById("fn-" + folderId).value.trim() || folder.name;
+  const newIcon = document.getElementById("fi-" + folderId).value.trim() || folder.icon;
+  const newDesc = document.getElementById("fd-" + folderId).value.trim() || folder.desc;
+  
+  folder.name = newName;
+  folder.icon = newIcon;
+  folder.desc = newDesc;
+  
+  // Save to localStorage
+  const folderMeta = JSON.parse(localStorage.getItem("ag_folder_meta") || "{}");
+  folderMeta[folderId] = {name: newName, icon: newIcon, desc: newDesc};
+  localStorage.setItem("ag_folder_meta", JSON.stringify(folderMeta));
+  
+  // Firebase sync
+  if(window._fbReady) {
+    await window.updateFirebase(`akashgo/folderMeta/${folderId}`, {name: newName, icon: newIcon, desc: newDesc});
+    toast("🔥 ফোল্ডার Firebase-এ আপডেট হয়েছে!");
+  } else {
+    toast("✅ ফোল্ডার আপডেট হয়েছে!");
+  }
+  
+  buildSidebar();
+  renderChs();
+}
+
+async function saveCatMeta(catId) {
+  const cat = CATS.find(c => c.id === catId);
+  if(!cat) return;
+  
+  const newIco = document.getElementById("cat-ico-" + catId).value.trim() || cat.ico;
+  const newLbl = document.getElementById("cat-lbl-" + catId).value.trim() || cat.lbl;
+  
+  cat.ico = newIco;
+  cat.lbl = newLbl;
+  
+  const catMeta = JSON.parse(localStorage.getItem("ag_cat_meta") || "{}");
+  catMeta[catId] = {ico: newIco, lbl: newLbl};
+  localStorage.setItem("ag_cat_meta", JSON.stringify(catMeta));
+  
+  if(window._fbReady) {
+    await window.updateFirebase(`akashgo/catMeta/${catId}`, {ico: newIco, lbl: newLbl});
+    toast("🔥 Category Firebase-এ আপডেট হয়েছে!");
+  } else {
+    toast("✅ Category আপডেট হয়েছে!");
+  }
+  
+  buildSidebar();
+}
+
+// ─── TAB: FIREBASE ───
+function renderAdminFirebase() {
+  const body = document.getElementById("admin-body");
+  const isConnected = !!window._fbReady;
+  const savedConfig = localStorage.getItem("ag_fb_config");
+  let configObj = {};
+  try { configObj = JSON.parse(savedConfig || "{}"); } catch(e) {}
+  
+  body.innerHTML = `
+    <div class="admin-card">
+      <div class="admin-card-hdr">🔥 Firebase Connection</div>
+      <div class="admin-card-body">
+        <div class="fb-status">
+          <div class="fb-dot ${isConnected ? 'connected' : 'disconnected'}"></div>
+          <div>
+            <div class="fb-status-txt" style="color:${isConnected ? '#059669' : 'var(--red)'}">
+              ${isConnected ? '✅ Connected — সব device এ sync হচ্ছে' : '❌ Disconnected — Locally কাজ করছে'}
+            </div>
+            <div class="fb-status-sub">${isConnected ? (configObj.projectId || 'Firebase Project') : 'Firebase config দিন'}</div>
+          </div>
+        </div>
+        
+        <div style="background:var(--bg2);border:1px solid var(--brd2);border-radius:10px;padding:12px;margin-bottom:14px">
+          <div style="font-size:10px;font-weight:700;color:var(--sky2);font-family:'Rajdhani',sans-serif;letter-spacing:.8px;margin-bottom:8px">ℹ️ কিভাবে Firebase সেটআপ করবেন?</div>
+          <div style="font-size:10px;color:var(--txt3);line-height:1.8;font-family:'Rajdhani',sans-serif">
+            1. <a href="https://console.firebase.google.com" target="_blank" style="color:var(--sky2)">console.firebase.google.com</a> এ যান<br>
+            2. নতুন project তৈরি করুন<br>
+            3. Realtime Database চালু করুন (Test mode)<br>
+            4. Project Settings → Web App Config copy করুন<br>
+            5. নিচে paste করুন
+          </div>
+        </div>
+        
+        <div style="margin-bottom:10px">
+          <span class="admin-label">API Key</span>
+          <input class="admin-input" id="fb-apikey" placeholder="AIzaSy..." value="${configObj.apiKey||''}" type="text">
+        </div>
+        <div style="margin-bottom:10px">
+          <span class="admin-label">Database URL</span>
+          <input class="admin-input" id="fb-dburl" placeholder="https://project-rtdb.firebaseio.com" value="${configObj.databaseURL||''}" type="url">
+        </div>
+        <div style="margin-bottom:10px">
+          <span class="admin-label">Project ID</span>
+          <input class="admin-input" id="fb-projectid" placeholder="my-project-id" value="${configObj.projectId||''}" type="text">
+        </div>
+        <div style="margin-bottom:10px">
+          <span class="admin-label">Auth Domain (optional)</span>
+          <input class="admin-input" id="fb-authdomain" placeholder="project.firebaseapp.com" value="${configObj.authDomain||''}" type="text">
+        </div>
+        
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button class="admin-btn success" style="flex:2;justify-content:center" onclick="connectFirebase()">🔥 Connect করুন</button>
+          ${isConnected ? `<button class="admin-btn danger" style="flex:1;justify-content:center" onclick="disconnectFirebase()">Disconnect</button>` : ''}
+        </div>
+        
+        ${isConnected ? `
+        <div style="border-top:1px solid var(--brd2);margin-top:16px;padding-top:14px">
+          <div style="font-size:12px;font-weight:700;color:var(--txt2);font-family:'Rajdhani',sans-serif;margin-bottom:10px">🔄 Data Sync Actions</div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <button class="admin-btn primary w100" onclick="pushAllToFirebase()">⬆️ সব চ্যানেল Firebase-এ Push করুন</button>
+            <button class="admin-btn gold w100" onclick="syncFromFirebaseNow()">⬇️ Firebase থেকে Sync করুন</button>
+            <button class="admin-btn secondary w100" onclick="clearFirebaseData()">🗑️ Firebase Data Clear করুন</button>
+          </div>
+        </div>` : ''}
+      </div>
+    </div>`;
+}
+
+async function connectFirebase() {
+  const apiKey = document.getElementById("fb-apikey").value.trim();
+  const databaseURL = document.getElementById("fb-dburl").value.trim();
+  const projectId = document.getElementById("fb-projectid").value.trim();
+  const authDomain = document.getElementById("fb-authdomain").value.trim();
+  
+  if(!apiKey || !databaseURL || !projectId) {
+    toast("❌ API Key, Database URL ও Project ID দিন");
+    return;
+  }
+  
+  const config = { apiKey, databaseURL, projectId };
+  if(authDomain) config.authDomain = authDomain;
+  
+  localStorage.setItem("ag_fb_config", JSON.stringify(config));
+  toast("🔥 Firebase connect হচ্ছে...");
+  
+  try {
+    window.initFirebase(config);
+  } catch(e) {
+    toast("❌ Firebase error: " + e.message);
+    return;
+  }
+  
+  setTimeout(() => {
+    renderAdminFirebase();
+    if(window._fbReady) toast("✅ Firebase Connected! Data sync শুরু হয়েছে।");
+    else toast("❌ Connection ব্যর্থ হয়েছে। Config চেক করুন।");
+  }, 2500);
+}
+
+function disconnectFirebase() {
+  localStorage.removeItem("ag_fb_config");
+  window._fbReady = false;
+  window._fbDB = null;
+  window._fbApp = null;
+  toast("Firebase Disconnected");
+  renderAdminFirebase();
+}
+
+async function pushAllToFirebase() {
+  if(!window._fbReady) { toast("❌ Firebase connected নেই"); return; }
+  toast("⬆️ Push হচ্ছে...");
+  
+  for(const folder of FOLDERS) {
+    const channels = {};
+    folder.sections.forEach(sec => {
+      sec.channels.forEach(ch => {
+        const key = ch.n.replace(/[^a-zA-Z0-9]/g, "_");
+        channels[key] = {...ch, folder: folder.id};
+      });
+    });
+    await window.pushToFirebase(`akashgo/folders/${folder.id}`, {
+      name: folder.name, icon: folder.icon, desc: folder.desc,
+      channels
+    });
+  }
+  toast("✅ সব চ্যানেল Firebase-এ Push হয়েছে!");
+}
+
+async function syncFromFirebaseNow() {
+  if(!window._fbReady) { toast("❌ Firebase connected নেই"); return; }
+  toast("⬇️ Sync হচ্ছে...");
+  window.syncFromFirebase();
+  setTimeout(() => toast("✅ Firebase থেকে Sync হয়েছে!"), 1500);
+}
+
+async function clearFirebaseData() {
+  if(!confirm("Firebase-এর সব data মুছে ফেলবেন?")) return;
+  if(!window._fbReady) { toast("❌ Firebase connected নেই"); return; }
+  await window.removeFromFirebase("akashgo");
+  toast("🗑️ Firebase data clear হয়েছে");
+}
+
+// ─── TAB: PASSWORD ───
+function renderAdminPassword() {
+  const body = document.getElementById("admin-body");
+  body.innerHTML = `
+    <div class="admin-card">
+      <div class="admin-card-hdr">🔑 Admin Password পরিবর্তন</div>
+      <div class="admin-card-body">
+        <div style="background:rgba(14,165,233,.06);border:1px solid rgba(14,165,233,.15);border-radius:10px;padding:12px;margin-bottom:16px">
+          <div style="font-size:10px;font-weight:700;color:var(--sky2);font-family:'Rajdhani',sans-serif;margin-bottom:4px">⚠️ সতর্কতা</div>
+          <div style="font-size:10px;color:var(--txt3);line-height:1.7;font-family:'Rajdhani',sans-serif">
+            পাসওয়ার্ড ভুলে গেলে website-এর HTML file থেকে পাসওয়ার্ড বের করতে হবে। Firebase sync চালু থাকলে নতুন পাসওয়ার্ড সব device-এ আপডেট হয়।
+          </div>
+        </div>
+        
+        <div style="margin-bottom:10px">
+          <span class="admin-label">বর্তমান পাসওয়ার্ড</span>
+          <input class="admin-input" id="pass-current" type="password" placeholder="বর্তমান পাসওয়ার্ড">
+        </div>
+        <div style="margin-bottom:10px">
+          <span class="admin-label">নতুন পাসওয়ার্ড</span>
+          <input class="admin-input" id="pass-new" type="password" placeholder="নতুন পাসওয়ার্ড">
+        </div>
+        <div style="margin-bottom:10px">
+          <span class="admin-label">নতুন পাসওয়ার্ড আবার দিন</span>
+          <input class="admin-input" id="pass-confirm" type="password" placeholder="নিশ্চিত করুন">
+        </div>
+        <div id="pass-err" style="color:var(--red);font-size:11px;font-family:'Rajdhani',sans-serif;min-height:18px;margin-bottom:8px"></div>
+        
+        <button class="admin-btn primary w100" onclick="changeAdminPassword()">🔑 পাসওয়ার্ড পরিবর্তন করুন</button>
+        
+        <div style="margin-top:20px;border-top:1px solid var(--brd2);padding-top:16px">
+          <div style="font-size:11px;font-weight:700;color:var(--txt2);font-family:'Rajdhani',sans-serif;margin-bottom:8px">বর্তমান পাসওয়ার্ড:</div>
+          <div style="font-size:13px;font-family:'Bebas Neue',sans-serif;letter-spacing:2px;color:var(--sky2);background:var(--bg2);padding:8px 14px;border-radius:8px;border:1px solid var(--brd2)">${getAdminPass()}</div>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function changeAdminPassword() {
+  const current = document.getElementById("pass-current").value;
+  const newPass = document.getElementById("pass-new").value;
+  const confirm2 = document.getElementById("pass-confirm").value;
+  const errEl = document.getElementById("pass-err");
+  
+  if(current !== getAdminPass()) {
+    errEl.textContent = "❌ বর্তমান পাসওয়ার্ড ভুল!";
+    return;
+  }
+  if(newPass.length < 4) {
+    errEl.textContent = "❌ পাসওয়ার্ড কমপক্ষে ৪ অক্ষর হতে হবে";
+    return;
+  }
+  if(newPass !== confirm2) {
+    errEl.textContent = "❌ দুটো পাসওয়ার্ড মিলছে না!";
+    return;
+  }
+  
+  localStorage.setItem(ADMIN_PASS_KEY, newPass);
+  
+  // Sync to Firebase
+  if(window._fbReady) {
+    await window.pushToFirebase("akashgo/config/adminPass", newPass);
+    toast("🔥 পাসওয়ার্ড Firebase-এ সেভ হয়েছে! সব device-এ আপডেট হবে।");
+  } else {
+    toast("✅ পাসওয়ার্ড পরিবর্তন হয়েছে!");
+  }
+  
+  errEl.textContent = "";
+  renderAdminPassword();
+}
+
+// ─── APPLY SAVED METADATA ON BOOT ───
+function applyLocalMeta() {
+  // Apply folder meta
+  try {
+    const folderMeta = JSON.parse(localStorage.getItem("ag_folder_meta") || "{}");
+    Object.keys(folderMeta).forEach(fid => {
+      const f = FOLDERS.find(f => f.id === fid);
+      if(f) {
+        if(folderMeta[fid].name) f.name = folderMeta[fid].name;
+        if(folderMeta[fid].icon) f.icon = folderMeta[fid].icon;
+        if(folderMeta[fid].desc) f.desc = folderMeta[fid].desc;
+      }
+    });
+  } catch(e) {}
+  
+  // Apply cat meta
+  try {
+    const catMeta = JSON.parse(localStorage.getItem("ag_cat_meta") || "{}");
+    Object.keys(catMeta).forEach(cid => {
+      const c = CATS.find(c => c.id === cid);
+      if(c) {
+        if(catMeta[cid].ico) c.ico = catMeta[cid].ico;
+        if(catMeta[cid].lbl) c.lbl = catMeta[cid].lbl;
+      }
+    });
+  } catch(e) {}
+  
+  // Load admin pass from Firebase config if available
+  const fbPass = localStorage.getItem("ag_fb_admin_pass");
+  if(fbPass) localStorage.setItem(ADMIN_PASS_KEY, fbPass);
+}
+
+// Override boot to apply meta
+const _originalBoot = window.boot || null;
+document.addEventListener("DOMContentLoaded", () => {
+  applyLocalMeta();
+});
+
+</script>
+</body>
+</html>
